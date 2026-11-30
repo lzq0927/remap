@@ -10,6 +10,7 @@ export * from "./defaults";
 export * from "./assess";
 export * from "./allocate";
 export * from "./design";
+export * from "./stages";
 export * from "./verify";
 export * from "./requirements";
 export * from "./reference-scenario";

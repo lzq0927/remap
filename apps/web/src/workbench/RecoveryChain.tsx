@@ -3,12 +3,12 @@ import {
   applyMeasures,
   eventPaths,
   ladderOutcomes,
-  levelBenefit,
   lossPerEvent,
   recoveryLevelNames,
   recoveryLevelNotes,
   recoveryLevels,
   stageLoss,
+  stageValues,
   type FaultMode,
   type LadderLevel,
   type RecoveryLevel,
@@ -51,6 +51,17 @@ export function LadderEditor({
   mode: FaultMode;
   onChange: (level: RecoveryLevel, change: Partial<LadderLevel>) => void;
 }) {
+  // 哪些级别可能是“上一级成功后接着做”的：它们可以另填一组接力参数。
+  // 上一级现在不具备（成功率为 0）也算，因为措施启用后它就会接上。
+  const relayFrom = new Map<RecoveryLevel, RecoveryLevel>();
+  recoveryLevels.forEach((level, index) => {
+    if (mode.ladder[level].then !== "next") return;
+    const later = recoveryLevels.slice(index + 1),
+      next =
+        later.find((l) => mode.ladder[l].success > 0 || mode.ladder[l].gate) ??
+        later[0];
+    if (next) relayFrom.set(next, level);
+  });
   return (
     <div className="rw-table-wrap">
       <table className="rw-table is-edit is-ladder">
@@ -72,112 +83,188 @@ export function LadderEditor({
             const step = mode.ladder[level],
               name = `${mode.name} · ${recoveryLevelNames[level]}`,
               off = step.success <= 0 && !step.gate;
+            const from = relayFrom.get(level),
+              relay = step.relay;
             return (
-              <tr key={level} className={off ? "is-off" : ""}>
-                <td>
-                  <strong>
-                    {index + 1}　{recoveryLevelNames[level]}
-                  </strong>
-                  <small>{recoveryLevelNotes[level]}</small>
-                </td>
-                <td>
-                  <NumberField
-                    label={name + "的成功率（%）"}
-                    value={step.success}
-                    factor={100}
-                    min={0}
-                    max={1}
-                    digits={3}
-                    suffix="%"
-                    width={84}
-                    onCommit={(success) => onChange(level, { success })}
-                  />
-                </td>
-                <td>
-                  <DurationField
-                    label={name + "的成功耗时"}
-                    value={step.hours}
-                    disabled={off}
-                    onCommit={(value) => onChange(level, { hours: value })}
-                  />
-                </td>
-                <td>
-                  <DurationField
-                    label={name + "的失败耗时"}
-                    value={step.failHours}
-                    disabled={off}
-                    onCommit={(failHours) => onChange(level, { failHours })}
-                  />
-                </td>
-                <td>
-                  <select
-                    aria-label={name + "成功后"}
-                    value={step.then}
-                    disabled={off || level === "manual"}
-                    onChange={(e) =>
-                      onChange(level, {
-                        then: e.target.value as LadderLevel["then"],
-                      })
-                    }
-                  >
-                    <option value="done">恢复</option>
-                    <option value="next">再走下一级</option>
-                  </select>
-                </td>
-                <td>
-                  <select
-                    aria-label={name + "失败后"}
-                    value={step.onFail}
-                    disabled={off || level === "manual"}
-                    onChange={(e) =>
-                      onChange(level, {
-                        onFail: e.target.value as LadderLevel["onFail"],
-                      })
-                    }
-                  >
-                    <option value="next">走下一级</option>
-                    <option value="manual">转人工</option>
-                  </select>
-                </td>
-                <td>
-                  <NumberField
-                    label={name + "的影响范围（%）"}
-                    value={step.impact}
-                    factor={100}
-                    min={0}
-                    max={1}
-                    digits={2}
-                    suffix="%"
-                    width={80}
-                    disabled={off}
-                    onCommit={(impact) => onChange(level, { impact })}
-                  />
-                </td>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={name + "恢复后回滚重算"}
-                    title="在这一级恢复后，还要回滚到检查点重算"
-                    checked={step.rollback}
-                    disabled={off}
-                    onChange={(e) =>
-                      onChange(level, { rollback: e.target.checked })
-                    }
-                  />
-                </td>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={name + "是必经环节"}
-                    title="必经：成功率为 0 时不跳过，按失败处理"
-                    checked={step.gate}
-                    disabled={level === "manual"}
-                    onChange={(e) =>
-                      onChange(level, { gate: e.target.checked })
-                    }
-                  />
-                </td>
-              </tr>
+              <Fragment key={level}>
+                <tr className={off ? "is-off" : ""}>
+                  <td>
+                    <strong>
+                      {index + 1}　{recoveryLevelNames[level]}
+                    </strong>
+                    <small>{recoveryLevelNotes[level]}</small>
+                  </td>
+                  <td>
+                    <NumberField
+                      label={name + "的成功率（%）"}
+                      value={step.success}
+                      factor={100}
+                      min={0}
+                      max={1}
+                      digits={3}
+                      suffix="%"
+                      width={84}
+                      onCommit={(success) => onChange(level, { success })}
+                    />
+                  </td>
+                  <td>
+                    <DurationField
+                      label={name + "的成功耗时"}
+                      value={step.hours}
+                      disabled={off}
+                      onCommit={(value) => onChange(level, { hours: value })}
+                    />
+                  </td>
+                  <td>
+                    <DurationField
+                      label={name + "的失败耗时"}
+                      value={step.failHours}
+                      disabled={off}
+                      onCommit={(failHours) => onChange(level, { failHours })}
+                    />
+                  </td>
+                  <td>
+                    <select
+                      aria-label={name + "成功后"}
+                      value={step.then}
+                      disabled={off || level === "manual"}
+                      onChange={(e) =>
+                        onChange(level, {
+                          then: e.target.value as LadderLevel["then"],
+                        })
+                      }
+                    >
+                      <option value="done">恢复</option>
+                      <option value="next">再走下一级</option>
+                    </select>
+                  </td>
+                  <td>
+                    <select
+                      aria-label={name + "失败后"}
+                      value={step.onFail}
+                      disabled={off || level === "manual"}
+                      onChange={(e) =>
+                        onChange(level, {
+                          onFail: e.target.value as LadderLevel["onFail"],
+                        })
+                      }
+                    >
+                      <option value="next">走下一级</option>
+                      <option value="manual">转人工</option>
+                    </select>
+                  </td>
+                  <td>
+                    <NumberField
+                      label={name + "的影响范围（%）"}
+                      value={step.impact}
+                      factor={100}
+                      min={0}
+                      max={1}
+                      digits={2}
+                      suffix="%"
+                      width={80}
+                      disabled={off}
+                      onCommit={(impact) => onChange(level, { impact })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={name + "恢复后回滚重算"}
+                      title="在这一级恢复后，还要回滚到检查点重算"
+                      checked={step.rollback}
+                      disabled={off}
+                      onChange={(e) =>
+                        onChange(level, { rollback: e.target.checked })
+                      }
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={name + "是必经环节"}
+                      title="必经：成功率为 0 时不跳过，按失败处理"
+                      checked={step.gate}
+                      disabled={level === "manual"}
+                      onChange={(e) =>
+                        onChange(level, { gate: e.target.checked })
+                      }
+                    />
+                  </td>
+                </tr>
+                {(from || relay) && (
+                  <tr className="is-relay">
+                    <td>
+                      <label className="rw-check">
+                        <input
+                          type="checkbox"
+                          aria-label={name + "有接力参数"}
+                          checked={!!relay}
+                          onChange={(e) =>
+                            onChange(level, {
+                              relay: e.target.checked
+                                ? {
+                                    success: step.success,
+                                    hours: step.hours,
+                                    failHours: step.failHours,
+                                  }
+                                : undefined,
+                            })
+                          }
+                        />
+                        <span>
+                          接在“{recoveryLevelNames[from ?? level]}
+                          ”成功之后做时，参数不同
+                        </span>
+                      </label>
+                    </td>
+                    {relay ? (
+                      <>
+                        <td>
+                          <NumberField
+                            label={name + "接力时的成功率（%）"}
+                            value={relay.success}
+                            factor={100}
+                            min={0}
+                            max={1}
+                            digits={3}
+                            suffix="%"
+                            width={84}
+                            onCommit={(success) =>
+                              onChange(level, { relay: { ...relay, success } })
+                            }
+                          />
+                        </td>
+                        <td>
+                          <DurationField
+                            label={name + "接力时的成功耗时"}
+                            value={relay.hours}
+                            onCommit={(value) =>
+                              onChange(level, {
+                                relay: { ...relay, hours: value },
+                              })
+                            }
+                          />
+                        </td>
+                        <td>
+                          <DurationField
+                            label={name + "接力时的失败耗时"}
+                            value={relay.failHours}
+                            onCommit={(failHours) =>
+                              onChange(level, {
+                                relay: { ...relay, failHours },
+                              })
+                            }
+                          />
+                        </td>
+                        <td colSpan={5} />
+                      </>
+                    ) : (
+                      <td colSpan={8} />
+                    )}
+                  </tr>
+                )}
+              </Fragment>
             );
           })}
         </tbody>
@@ -186,7 +273,9 @@ export function LadderEditor({
         故障被发现后从上到下走：每一级成功后或者就此恢复，或者再走下一级（如弹性恢复换好资源后还要
         CKPT
         回滚）；失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0
-        的级别默认跳过；勾选“必经”后不跳过，按失败处理（表示这一步绕不开，但现在还不具备）。失败后无处可去的级别按必定成功计算。
+        的级别默认跳过；勾选“必经”后不跳过，按失败处理（表示这一步绕不开，但现在还不具备）。失败后无处可去的级别按必定成功计算。“接力参数”用于后一级的表现取决于前一级的情况：例如弹性恢复换好资源之后再做的
+        CKPT
+        回滚，成功率和耗时可以与“进程重调度失败后直接回滚”不同；不勾选则两种情况用同一组参数。
       </p>
     </div>
   );
@@ -760,7 +849,7 @@ export default function RecoveryChain() {
     afterStages = stageLoss(after),
     beforeLadder = ladderOutcomes(before),
     afterLadder = ladderOutcomes(after),
-    benefit = levelBenefit(after),
+    values = new Map(stageValues(after).map((v) => [v.level, v] as const)),
     changed = JSON.stringify(before) !== JSON.stringify(after);
   const cell = (value: number) => (value > 0 ? duration(value) : "—");
   const levelText = (
@@ -829,18 +918,39 @@ export default function RecoveryChain() {
           afterLadder.some((o) => o.level === level),
       )
       .map((level, index) => {
-        const saved = benefit[level];
+        const stage = values.get(level),
+          saved = stage?.value ?? null,
+          // 平衡点：成功率至少做到多少、或耗时最多多长，这一级才不亏
+          balance =
+            !stage || saved === null
+              ? null
+              : stage.structural
+                ? "成功后仍要走后面的环节，做到 100% 也不划算"
+                : stage.breakevenSuccess === null
+                  ? "按现在的耗时，成功率 100% 也不划算"
+                  : stage.breakevenSuccess > 0
+                    ? `成功率 ≥ ${percent(stage.breakevenSuccess, 0)} 才不亏` +
+                      (stage.breakevenHours !== null &&
+                      Number.isFinite(stage.breakevenHours)
+                        ? `，或耗时 ≤ ${duration(stage.breakevenHours)}`
+                        : "")
+                    : null;
         return [
           `恢复 ${index + 1} · ${recoveryLevelNames[level]}`,
           levelText(before, level, beforeLadder),
           beforeStages.levels[level],
           levelText(after, level, afterLadder),
           afterStages.levels[level],
-          saved === null || Math.abs(saved) < 1e-12 ? null : saved > 0 ? (
-            <>每次省 {duration(saved)}</>
-          ) : (
-            <span className="rw-warn-text">
-              每次反而多花 {duration(-saved)}
+          saved === null || Math.abs(saved) < 1e-12 ? null : (
+            <span className="rw-stage-value">
+              {saved > 0 ? (
+                <>每次省 {duration(saved)}</>
+              ) : (
+                <span className="rw-warn-text">
+                  每次反而多花 {duration(-saved)}
+                </span>
+              )}
+              {balance && <small>{balance}</small>}
             </span>
           ),
         ] as [string, ReactNode, number, ReactNode, number, ReactNode];
@@ -986,7 +1096,11 @@ export default function RecoveryChain() {
       </div>
       <p className="rw-hint">
         “这一级值多少”按设计后的恢复链算：把这一级拿掉（成功率设为
-        0）后，单次等效损失会增加多少。写“反而多花”的级别，是成功率太低或耗时太长，先试它比直接走后面的级别更慢，需要提高成功率或缩短耗时才值得保留。
+        0）后，单次等效损失会增加多少，等于 到达概率 × [成功率 ×
+        成功所避免的后续时间 −
+        本级耗时]。下面一行是盈亏平衡点：耗时不变时成功率至少做到多少，或成功率不变时耗时最多多长，这一级才不亏。写“反而多花”的级别，是成功率低于平衡点；写“做到
+        100%
+        也不划算”的，是它成功后并没有避开后面的环节，需要看它是否让后面的环节更快或更可靠（在恢复阶梯里填“接力参数”）。
       </p>
     </section>
   );

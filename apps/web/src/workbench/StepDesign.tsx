@@ -28,6 +28,7 @@ import {
   readParam,
   shapley,
   solveEffect,
+  systemStageValues,
   type DoseResponse,
   type Measure,
   type MeasureCategory,
@@ -407,6 +408,7 @@ export default function StepDesign() {
 
       <BenefitSection />
       <PathSection />
+      <StageValueSection />
       <FocusSection />
 
       {/* 五个规模下每项措施单独值多少：域级约束研究里默认展开，其余场景按需展开 */}
@@ -1187,6 +1189,189 @@ function PathSection() {
         </p>
       </div>
       {tooltip.node}
+    </section>
+  );
+}
+
+/**
+ * 恢复链各环节值多少：机制落在链上的某一环，它的价值取决于有多少故障走到这里、成功后能省多少。
+ * 每个环节给出价值（去掉它系统可用度掉多少）、成功率和耗时的盈亏平衡点，以及是否属于结构性负收益。
+ */
+function StageValueSection() {
+  const { model } = useWorkbench(),
+    [view, setView] = useState<"design" | "baseline">("design");
+  const stages = useMemo(
+    () => ({
+      design: systemStageValues(model),
+      baseline: systemStageValues(model, applyMeasures(model, new Set())),
+    }),
+    [model],
+  );
+  const rows = stages[view];
+  if (!stages.design.length && !stages.baseline.length) return null;
+  // 落在这一环上的措施：改这一级成功率、耗时的措施
+  const onStage = (level: string) =>
+      model.measures.filter((m) =>
+        m.effects.some((e) => e.param.startsWith(level + ".")),
+      ),
+    losing = rows.filter((r) => r.value < -1e-9 && !r.structural),
+    structural = rows.filter((r) => r.structural),
+    best = [...rows].sort((a, b) => b.value - a.value)[0];
+  return (
+    <section className="rw-card" aria-label="恢复链各环节的价值">
+      <div className="rw-card-head">
+        <h2>恢复链各环节值多少：机制落在哪一环，做到多少才划算</h2>
+        <div
+          className="rw-tabs"
+          role="tablist"
+          aria-label="环节价值按哪个状态算"
+        >
+          {(
+            [
+              ["design", "设计后"],
+              ["baseline", "现状"],
+            ] as const
+          ).map(([id, name]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={view === id}
+              className={view === id ? "is-active" : ""}
+              onClick={() => setView(id)}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="rw-lead">
+        一个环节的价值 = 到达概率 × [成功率 × 成功所避免的后续时间 −
+        本环节耗时]，所以同一个机制的价值会随上下游变化。
+        {best && best.value > 0 && (
+          <>
+            {" "}
+            {view === "design" ? "设计后" : "现状"}最值钱的是“{best.name}
+            ”，去掉它系统可用度掉 <b>{points(-best.value).replace("−", "")}</b>
+            。
+          </>
+        )}
+        {losing.length > 0 && (
+          <>
+            {" "}
+            <b>{losing.map((r) => `“${r.name}”`).join("、")}</b>
+            的成功率低于平衡点，先试它反而更慢。
+          </>
+        )}
+        {structural.length > 0 && (
+          <>
+            {" "}
+            <b>{structural.map((r) => `“${r.name}”`).join("、")}</b>
+            成功后仍要走后面的环节，按现在的参数做到 100% 也不省时间。
+          </>
+        )}
+      </p>
+      {rows.length === 0 ? (
+        <p className="rw-empty">
+          这个状态下恢复链只有兜底的一级，没有可比较的环节。
+        </p>
+      ) : (
+        <div className="rw-table-wrap">
+          <table className="rw-table">
+            <thead>
+              <tr>
+                <th>环节</th>
+                <th>落在这一环的措施</th>
+                <th className="is-num">走到这里的故障</th>
+                <th>现在的参数</th>
+                <th className="is-num">这一环的价值</th>
+                <th>盈亏平衡点</th>
+                <th>判断</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const measures = onStage(row.level),
+                  on = measures.filter((m) => m.enabled),
+                  off = measures.length - on.length,
+                  margin =
+                    row.success !== null && row.breakevenSuccess !== null
+                      ? row.success - row.breakevenSuccess
+                      : null;
+                return (
+                  <tr key={row.level}>
+                    <td>
+                      <b>{row.name}</b>
+                    </td>
+                    <td className="rw-cell-wrap">
+                      {on.length ? on.map((m) => m.name).join("、") : "—"}
+                      {off > 0 && (
+                        <small className="rw-muted">　另有候选 {off} 项</small>
+                      )}
+                    </td>
+                    <td className="is-num">{percent(row.reach, 1)}</td>
+                    <td>
+                      {row.success === null
+                        ? "各故障模式不同"
+                        : `成功率 ${percent(row.success, 0)}` +
+                          (row.hours === null
+                            ? ""
+                            : `，${duration(row.hours)}`)}
+                    </td>
+                    <td
+                      className={
+                        "is-num is-strong" +
+                        (row.value < 0 ? " rw-warn-text" : "")
+                      }
+                      title={`去掉这一环后系统可用度 ${percent(row.availabilityWithout)}`}
+                    >
+                      {points(row.value)}
+                    </td>
+                    <td className="rw-cell-wrap">
+                      {row.structural ? (
+                        "没有平衡点"
+                      ) : row.breakevenSuccess === null ? (
+                        "按现在的耗时，成功率 100% 也不够"
+                      ) : (
+                        <>
+                          成功率 ≥ {percent(row.breakevenSuccess, 0)}
+                          {row.breakevenTimeFactor !== null &&
+                            Number.isFinite(row.breakevenTimeFactor) && (
+                              <small className="rw-focus-min">
+                                或耗时 ≤{" "}
+                                {row.hours === null
+                                  ? `现在的 ${row.breakevenTimeFactor.toFixed(2)} 倍`
+                                  : duration(
+                                      row.hours * row.breakevenTimeFactor,
+                                    )}
+                              </small>
+                            )}
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      {row.structural ? (
+                        <Status tone="warn">成功后不省时间</Status>
+                      ) : row.value < -1e-9 ? (
+                        <Status tone="bad">低于平衡点</Status>
+                      ) : (
+                        <Status tone="good">
+                          划算
+                          {margin !== null &&
+                            `，成功率余量 ${(margin * 100).toFixed(0)} 个点`}
+                        </Status>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="rw-hint">
+        “这一环的价值”是把所有故障模式的这一级同时去掉后，系统可用度掉多少；负数表示去掉它反而更高。“盈亏平衡点”是其余不变时，这一级的成功率至少做到多少（或耗时最多多长）才不亏，可直接作为落在这一环上的机制的指标下限。“成功后不省时间”说明这一级成功之后仍要走后面的环节：它的价值只能来自让后面的环节更快或更可靠，需要在恢复阶梯里给后一级填“接力参数”才能体现。兜底的最后一级不参与比较；单个故障模式的环节价值见第
+        2 步的恢复链。
+      </p>
     </section>
   );
 }

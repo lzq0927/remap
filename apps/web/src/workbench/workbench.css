@@ -3142,3 +3142,36 @@ h2.rw-direction {
 .rw-path-row.is-stage b {
   color: var(--rw-ink);
 }
+
+/* 恢复链：这一级值多少 + 盈亏平衡点；恢复阶梯里的接力参数行 */
+.rw-stage-value {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rw-stage-value small {
+  color: var(--rw-ink-3);
+  font-size: 12px;
+  white-space: normal;
+}
+.rw-table.is-ladder tr.is-relay td {
+  padding-top: 2px;
+  background: var(--rw-subtle);
+  font-size: 12.5px;
+}
+.rw-table.is-ladder tr.is-relay label.rw-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  height: auto;
+  padding-left: 26px;
+  white-space: normal;
+  text-align: left;
+}
+.rw-table.is-ladder tr.is-relay label.rw-check input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+}

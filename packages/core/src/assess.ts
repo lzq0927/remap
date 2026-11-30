@@ -43,9 +43,22 @@ const writeParam = (mode: FaultMode, param: MeasureParam, value: number) => {
 const cloneMode = (mode: FaultMode): FaultMode => ({
   ...mode,
   ladder: Object.fromEntries(
-    recoveryLevels.map((level) => [level, { ...mode.ladder[level] }]),
+    recoveryLevels.map((level) => {
+      const step = mode.ladder[level];
+      return [
+        level,
+        step.relay ? { ...step, relay: { ...step.relay } } : { ...step },
+      ];
+    }),
   ) as FaultMode["ladder"],
 });
+/** 改恢复级别的成功率或耗时的措施，同样作用在这一级的接力参数上（以接力参数自己的现值为基准）。 */
+const relayField = (param: MeasureParam) => {
+  const [level, field] = param.split(".") as [RecoveryLevel, LevelField];
+  return field === "success" || field === "hours" || field === "failHours"
+    ? { level, field }
+    : null;
+};
 
 /** 模块的部件总数：按卡计的随规模增长，固定数量的不随规模变化。 */
 export const unitCount = (module: CoreModule | undefined, cards: number) =>
@@ -150,16 +163,25 @@ export function applyMeasures(
     modes: model.modes.map((mode, row) => {
       const next = cloneMode(mode);
       modeParams.forEach((param, column) => {
-        if (perMode[row][column].length)
-          writeParam(
-            next,
+        if (!perMode[row][column].length) return;
+        writeParam(
+          next,
+          param,
+          resolveParam(
+            perMode[row][column],
+            enabled,
             param,
-            resolveParam(
-              perMode[row][column],
-              enabled,
-              param,
-              readParam(mode, param),
-            ),
+            readParam(mode, param),
+          ),
+        );
+        const relay = relayField(param),
+          base = relay && mode.ladder[relay.level].relay;
+        if (relay && base)
+          next.ladder[relay.level].relay![relay.field] = resolveParam(
+            perMode[row][column],
+            enabled,
+            param,
+            base[relay.field],
           );
       });
       return next;
@@ -195,12 +217,22 @@ export function createEvaluator(model: CoreModel) {
         continue;
       }
       const resolved = scratch[row];
-      for (const { param, list } of touched[row])
+      for (const { param, list } of touched[row]) {
         writeParam(
           resolved,
           param,
           resolveParam(list, enabled, param, readParam(mode, param)),
         );
+        const relay = relayField(param),
+          base = relay && mode.ladder[relay.level].relay;
+        if (relay && base)
+          resolved.ladder[relay.level].relay![relay.field] = resolveParam(
+            list,
+            enabled,
+            param,
+            base[relay.field],
+          );
+      }
       load += resolved.fit * scale[row] * lossPerEvent(resolved);
     }
     return (
@@ -255,11 +287,50 @@ export function recoveryRoute(ladder: Ladder): RouteStep[] {
   });
 }
 
+/**
+ * 这一级在某种进入方式下实际使用的参数。接力进入（上一级成功后交过来）且配置了接力参数时用接力参数，
+ * 否则用这一级自己的参数；失败后无处可去的级别视为必定成功。
+ */
+export function arrivalParams(entry: RouteStep, relayed: boolean) {
+  const own = relayed && entry.step.relay ? entry.step.relay : entry.step;
+  return {
+    success: entry.failTo < 0 ? 1 : own.success,
+    hours: own.hours,
+    failHours: own.failHours,
+  };
+}
+/** 沿恢复链走一遍：每一级分“失败后进入”和“接力进入”两股，各用各的参数。 */
+function walkRoute(mode: ChainParameters) {
+  const route = recoveryRoute(mode.ladder),
+    direct = route.map((_, index) => (index === 0 ? 1 : 0)),
+    relayed = route.map(() => 0);
+  return route.map((entry, index) => {
+    let arrived = 0,
+      ok = 0,
+      time = 0;
+    for (const viaRelay of [false, true]) {
+      const mass = viaRelay ? relayed[index] : direct[index];
+      if (mass <= 0) continue;
+      const own = arrivalParams(entry, viaRelay),
+        okMass = mass * own.success;
+      arrived += mass;
+      ok += okMass;
+      time +=
+        mass * (own.success * own.hours + (1 - own.success) * own.failHours);
+      if (entry.failTo >= 0) direct[entry.failTo] += mass - okMass;
+      if (entry.successTo >= 0) relayed[entry.successTo] += okMass;
+    }
+    return { entry, arrived, ok, time, viaRelay: relayed[index] };
+  });
+}
+
 /** 恢复链中一个级别在一次事件里的期望表现。 */
 export interface LevelOutcome {
   level: RecoveryLevel;
   /** 事件走到这一级的概率。 */
   reach: number;
+  /** 其中接力进入（上一级成功后交过来）的概率。 */
+  relayed: number;
   /** 这一级的成功率（失败后无处可去的级别视为必定成功）。 */
   success: number;
   /** 在这一级恢复的概率。 */
@@ -280,25 +351,19 @@ export interface LevelOutcome {
  * 耗时乘以该级的影响范围；在需要回滚的级别恢复后再加一次回滚重算。
  */
 export function ladderOutcomes(mode: ChainParameters): LevelOutcome[] {
-  const route = recoveryRoute(mode.ladder),
-    reach = route.map((_, index) => (index === 0 ? 1 : 0));
-  return route.map(({ level, step, success, successTo, failTo }, index) => {
-    const arrived = reach[index],
-      ok = arrived * success;
-    if (failTo >= 0) reach[failTo] += arrived - ok;
-    if (successTo >= 0) reach[successTo] += ok;
+  const steps = walkRoute(mode);
+  return steps.map(({ entry, arrived, ok, time, viaRelay }) => {
+    const { level, step, successTo, failTo } = entry;
     return {
       level,
       reach: arrived,
-      success,
+      relayed: viaRelay,
+      success: arrived > 0 ? ok / arrived : entry.success,
       resolved: successTo >= 0 ? 0 : ok,
       passed: successTo >= 0 ? ok : 0,
-      successTo: successTo >= 0 ? route[successTo].level : null,
-      failTo: failTo >= 0 ? route[failTo].level : null,
-      lossHours:
-        arrived *
-        step.impact *
-        (success * step.hours + (1 - success) * step.failHours),
+      successTo: successTo >= 0 ? steps[successTo].entry.level : null,
+      failTo: failTo >= 0 ? steps[failTo].entry.level : null,
+      lossHours: step.impact * time,
       reworkHours: step.rollback && successTo < 0 ? ok * mode.reworkHours : 0,
     };
   });
@@ -340,22 +405,11 @@ export function stageLoss(mode: ChainParameters): StageLoss {
 }
 /** 单次事件的等效损失时间（等效 MTTR）：检测与恢复链各段期望之和。 */
 export function lossPerEvent(mode: ChainParameters) {
-  const route = recoveryRoute(mode.ladder),
-    reach = route.map((_, index) => (index === 0 ? 1 : 0));
   let recovery = 0;
-  for (let index = 0; index < route.length; index++) {
-    const { step, success, successTo, failTo } = route[index],
-      arrived = reach[index];
-    if (arrived <= 0) continue;
-    const ok = arrived * success;
-    if (failTo >= 0) reach[failTo] += arrived - ok;
-    if (successTo >= 0) reach[successTo] += ok;
+  for (const { entry, ok, time } of walkRoute(mode))
     recovery +=
-      arrived *
-        step.impact *
-        (success * step.hours + (1 - success) * step.failHours) +
-      (step.rollback && successTo < 0 ? ok * mode.reworkHours : 0);
-  }
+      entry.step.impact * time +
+      (entry.step.rollback && entry.successTo < 0 ? ok * mode.reworkHours : 0);
   return (
     mode.impact *
     (mode.coverage * mode.detectHours +
@@ -415,15 +469,17 @@ export function eventPaths(mode: ChainParameters): RecoveryPath[] {
     index: number,
     probability: number,
     segments: PathSegment[],
+    relayed = false,
   ) => {
     if (probability <= 0) return;
-    const { level, step, success, successTo, failTo } = route[index];
+    const { level, step, successTo, failTo } = route[index],
+      { success, hours, failHours } = arrivalParams(route[index], relayed);
     if (success > 0) {
       const done: PathSegment[] = [
         ...segments,
-        { stage: level, ok: true, hours: k * step.impact * step.hours },
+        { stage: level, ok: true, hours: k * step.impact * hours },
       ];
-      if (successTo >= 0) visit(successTo, probability * success, done);
+      if (successTo >= 0) visit(successTo, probability * success, done, true);
       else {
         if (step.rollback && mode.reworkHours > 0)
           done.push({ stage: "rework", ok: true, hours: k * mode.reworkHours });
@@ -438,7 +494,7 @@ export function eventPaths(mode: ChainParameters): RecoveryPath[] {
     if (success < 1 && failTo >= 0)
       visit(failTo, probability * (1 - success), [
         ...segments,
-        { stage: level, ok: false, hours: k * step.impact * step.failHours },
+        { stage: level, ok: false, hours: k * step.impact * failHours },
       ]);
   };
   if (route.length) visit(0, 1, []);

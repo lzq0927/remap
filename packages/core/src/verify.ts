@@ -5,6 +5,7 @@ import {
   unitCount,
   type Assessment,
   type ResolvedParameters,
+  arrivalParams,
   recoveryRoute,
 } from "./assess";
 import { allocate, type AllocationResult } from "./allocate";
@@ -142,18 +143,27 @@ export function simulate(
           ? mode.detectHours
           : exponential(mode.lateDetectHours);
       const route = routes[index];
+      // 接力进入（上一级成功后交过来）的级别可以另有一组成功率和耗时
+      let relayed = false;
       for (let at = route.length ? 0 : -1; at >= 0; ) {
-        const { step, success, successTo, failTo } = route[at];
+        const { step, successTo, failTo } = route[at],
+          {
+            success,
+            hours: stepHours,
+            failHours,
+          } = arrivalParams(route[at], relayed);
         if (success >= 1 || random() < success) {
-          stopped += exponential(step.hours) * step.impact;
+          stopped += exponential(stepHours) * step.impact;
           if (successTo < 0) {
             if (step.rollback) stopped += random() * 2 * mode.reworkHours;
             break;
           }
           at = successTo;
+          relayed = true;
         } else {
-          stopped += step.failHours * step.impact;
+          stopped += failHours * step.impact;
           at = failTo;
+          relayed = false;
         }
       }
       stopped *= mode.impact;
@@ -294,6 +304,10 @@ export function modelHash(model: CoreModel) {
       : value && typeof value === "object"
         ? "{" +
           Object.keys(value as object)
+            // 值为 undefined 的键（如取消了的接力参数）与没有这个键等价
+            .filter(
+              (key) => (value as Record<string, unknown>)[key] !== undefined,
+            )
             .sort()
             .map(
               (key) =>

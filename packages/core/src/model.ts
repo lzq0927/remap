@@ -71,6 +71,18 @@ export const levelSchema = z
     onFail: z.enum(["next", "manual"]).default("next"),
     /** 必经环节：成功率为 0 时不跳过，按失败处理。 */
     gate: z.boolean().default(false),
+    /**
+     * 接力参数（可选）：这一级是在上一级成功之后接着做的（如弹性恢复换好资源后再回滚）时，
+     * 成功率和耗时可以与“上一级失败后直接进入”不同。不填则两种进入方式用同一组参数。
+     */
+    relay: z
+      .object({
+        success: probability,
+        hours: hoursValue,
+        failHours: hoursValue,
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type LadderLevel = z.infer<typeof levelSchema>;

@@ -238,6 +238,22 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   ).toContainText("只剩 +7.35 pp");
   await path.getByRole("tab", { name: "先组件级，后系统级" }).click();
   await expect(path).toContainText("为什么和右上“各措施的贡献”对不上");
+  // 恢复链各环节值多少：盈亏平衡点和结构性负收益
+  const stages = page.getByRole("region", { name: "恢复链各环节的价值" });
+  const processStage = stages.getByRole("row", { name: /^进程重调度/ });
+  await expect(processStage).toContainText("成功率 ≥ 49%");
+  await expect(processStage).toContainText("低于平衡点");
+  await expect(stages.getByRole("row", { name: /^弹性恢复/ })).toContainText(
+    "成功后不省时间",
+  );
+  await expect(stages.getByRole("row", { name: /^CKPT 回滚/ })).toContainText(
+    "+29.09 pp",
+  );
+  // 现状下回滚还慢，进程重调度的平衡点只有 23%
+  await stages.getByRole("tab", { name: "现状" }).click();
+  await expect(processStage).toContainText("成功率 ≥ 23%");
+  await expect(processStage).toContainText("划算");
+  await stages.getByRole("tab", { name: "设计后" }).click();
   // 展开机制：参数—收益曲线、拖动试算；把进程重调度做到设计目标并纳入设计
   await page.getByRole("button", { name: "展开 进程重调度" }).click();
   await expect(
@@ -384,6 +400,16 @@ test("基础库配置：故障模式库、措施库和架构模块可以增删�
     "manual",
   );
   await expect(ladder).toContainText("单次等效损失 16.3 分钟");
+  // 接力参数：弹性恢复成功之后再做的回滚可以另填一组成功率和耗时
+  const relay = ladder.getByLabel("光模块失效 · CKPT 回滚有接力参数");
+  await relay.check();
+  await expect(
+    ladder.getByLabel("光模块失效 · CKPT 回滚接力时的成功率（%）"),
+  ).toHaveValue("99");
+  await relay.uncheck();
+  await expect(
+    ladder.getByLabel("光模块失效 · CKPT 回滚接力时的成功率（%）"),
+  ).toHaveCount(0);
   await ladder.getByRole("button", { name: "完成" }).click();
 
   // 措施库：29 项默认措施；删除后可从默认库补回；可新增
