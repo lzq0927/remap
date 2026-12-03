@@ -934,7 +934,10 @@ export default function RecoveryChain() {
                       Number.isFinite(stage.breakevenHours)
                         ? `，或耗时 ≤ ${duration(stage.breakevenHours)}`
                         : "")
-                    : null;
+                    : stage.breakevenHours !== null &&
+                        Number.isFinite(stage.breakevenHours)
+                      ? `失败不耗时，耗时 ≤ ${duration(stage.breakevenHours)} 就不亏`
+                      : null;
         return [
           `恢复 ${index + 1} · ${recoveryLevelNames[level]}`,
           levelText(before, level, beforeLadder),

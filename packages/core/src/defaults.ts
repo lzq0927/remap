@@ -68,7 +68,8 @@ const MANUAL = 4;
  * CKPT 回滚失败也转人工（走法由用户 2026-11-25 确认）。
  * 现状没有弹性恢复（成功率为 0，不在链上）：进程重调度失败后直接走 CKPT 回滚，
  * 回滚失败再转人工（用户 2026-11-26 确认）。弹性恢复具备后才插到进程重调度和 CKPT 回滚之间。
- * 假设：每一级的尝试时间不论成败都要花掉；进程重调度的 240 秒已含重新加载，不另计回滚重算。
+ * 进程重调度、弹性恢复、CKPT 回滚失败时不消耗时间，只有成功才花掉这一级的耗时（用户 2026-12-03 确认）。
+ * 假设：进程重调度的 240 秒已含重新加载，不另计回滚重算。
  */
 const chain = (withProcess: boolean) =>
   makeLadder({
@@ -76,13 +77,14 @@ const chain = (withProcess: boolean) =>
       ? {
           process: {
             ...PROCESS,
-            failHours: PROCESS.hours,
+            // 失败不消耗时间（用户 2026-12-03 确认）
+            failHours: 0,
             rollback: false,
           },
         }
       : {}),
     elastic: { success: 0, then: "next", onFail: "manual" },
-    restart: { success: 0.99, hours: CKPT_RESTORE, failHours: CKPT_RESTORE },
+    restart: { success: 0.99, hours: CKPT_RESTORE, failHours: 0 },
     manual: { success: 1, hours: MANUAL },
   });
 const hard = (
@@ -385,7 +387,6 @@ export function defaultMeasures(): Measure[] {
       [
         effect("process.success", "set", PROCESS.success),
         effect("process.hours", "set", PROCESS.hours),
-        effect("process.failHours", "set", PROCESS.hours),
       ],
       "现有机制，改进前后保持一致：成功率 0.3、耗时 240 秒，用户方案里暂不优化。标为“暂不优化”后不进入推荐方案和组合路径；展开可以看成功率、耗时各做到多少值多少，再决定要不要纳入。基础机制的设计目标是成功率 0.95、耗时 60 秒。",
       {
@@ -404,7 +405,6 @@ export function defaultMeasures(): Measure[] {
       [
         effect("elastic.success", "set", 0.99),
         effect("elastic.hours", "set", seconds(60)),
-        effect("elastic.failHours", "set", seconds(60)),
       ],
       "以前没有。隔离并替换故障资源、重建通信域，成功率 0.99，耗时 60 秒；成功后再走 CKPT 回滚，失败转人工。用户说明当前参数粒度较粗。",
       user,
@@ -527,7 +527,6 @@ export function defaultMeasures(): Measure[] {
       [
         effect("reworkHours", "set", seconds(120) / 2),
         effect("restart.hours", "set", seconds(300)),
-        effect("restart.failHours", "set", seconds(300)),
         effect("overhead", "set", seconds(0.1) / seconds(120)),
       ],
       "保存间隔从 10 分钟缩到 2 分钟（平均回滚重算 5 分钟 → 1 分钟），恢复时间从 10 分钟缩到 5 分钟，每次保存的阻塞从 4 秒降到 0.1 秒（保存开销 0.66% → 0.08%）。CKPT 回滚成功率 0.99 不变。",

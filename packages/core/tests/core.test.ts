@@ -26,7 +26,11 @@ import {
   priorityPath,
   recommend,
   recoveryRoute,
+  jointSweet,
   shapley,
+  shapleyInteractions,
+  sweetRoute,
+  sweetSpots,
   simulate,
   solveEffect,
   stageLoss,
@@ -762,10 +766,19 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
         (step) => step.level,
       ),
     ).toEqual(["process", "restart", "manual"]);
-    expect(result.baseline.system.availability).toBeCloseTo(0.4513, 3);
-    expect(result.baseline.system.mttrHours * 60).toBeCloseTo(20.42, 1);
-    expect(result.design.system.availability).toBeCloseTo(0.7458, 3);
-    expect(result.design.system.mttrHours * 60).toBeCloseTo(15.11, 1);
+    // 进程重调度、CKPT 回滚失败时不消耗时间，只有成功才花掉这一级的耗时
+    const chain = model.modes.find((m) => m.id === "hbm-uce")!.ladder;
+    expect(chain.process.failHours).toBe(0);
+    expect(chain.restart.failHours).toBe(0);
+    expect(
+      model.measures.flatMap((m) => m.effects.map((e) => e.param)),
+    ).not.toEqual(
+      expect.arrayContaining(["process.failHours", "elastic.failHours"]),
+    );
+    expect(result.baseline.system.availability).toBeCloseTo(0.4882, 3);
+    expect(result.baseline.system.mttrHours * 60).toBeCloseTo(17.59, 1);
+    expect(result.design.system.availability).toBeCloseTo(0.7815, 3);
+    expect(result.design.system.mttrHours * 60).toBeCloseTo(12.39, 1);
     // 到 95% 允许的单次等效损失：(（1 − 开销）/ 0.95 − 1) × MTBF ≈ 2.30 分钟
     expect(
       ((1 - result.design.system.overhead) / 0.95 - 1) *
@@ -775,23 +788,22 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     // 进程重调度默认“暂不优化”，改进前后保持 0.3 / 240 秒；其余措施全做也到不了目标
     const process = model.measures.find((m) => m.id === "fast-recover")!;
     expect(model.measures.filter((m) => m.hold)).toEqual([process]);
-    expect(process.effects.map((e) => e.value)).toEqual([
-      0.3,
-      seconds(240),
-      seconds(240),
-    ]);
+    expect(process.effects.map((e) => e.value)).toEqual([0.3, seconds(240)]);
     expect(result.recommendation.kind).toBe("short");
     expect(result.recommendation.held).toEqual(["fast-recover"]);
     expect(result.recommendation.add).not.toContain("fast-recover");
-    expect(result.recommendation.ceiling).toBeCloseTo(0.9161, 3);
+    expect(result.recommendation.ceiling).toBeCloseTo(0.9368, 3);
     expect(result.recommendation.heldGain).toBeCloseTo(0, 12);
     expect(priorityPath(model).steps.map((s) => s.id)).not.toContain(
       "fast-recover",
     );
-    // 剩余损失最大的一级正是进程重调度：这一级不动，到不了目标
+    // 其余措施全做之后，剩余损失最大的是 CKPT 回滚，其次是进程重调度
     const all = new Set(priorityPath(model).steps.map((s) => s.id)),
       stages = loadByStage(assess(model, applyMeasures(model, all)));
-    expect(stages[0].id).toBe("process");
+    expect(stages.slice(0, 2).map((stage) => stage.id)).toEqual([
+      "restart",
+      "process",
+    ]);
     expect(stages.reduce((sum, s) => sum + s.share, 0)).toBeCloseTo(1, 12);
     expect(stages.reduce((sum, s) => sum + s.load, 0)).toBeCloseTo(
       assess(model, applyMeasures(model, all)).system.load,
@@ -800,13 +812,12 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     // 把进程重调度做到设计目标（成功率 0.95、60 秒）并纳入设计后，推荐的补充措施可以达标
     process.effects[0].value = 0.95;
     process.effects[1].value = seconds(60);
-    process.effects[2].value = seconds(60);
     process.hold = false;
     const released = analyze(model).recommendation;
     expect(released.kind).toBe("add");
     expect(released.add).toContain("fast-recover");
     expect(released.held).toEqual([]);
-    expect(released.availability).toBeCloseTo(0.9512, 3);
+    expect(released.availability).toBeCloseTo(0.9523, 3);
     const adopted = structuredClone(model);
     for (const m of adopted.measures)
       if (released.add.includes(m.id)) m.enabled = true;
@@ -1011,6 +1022,101 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     expect(effectSweep(model, "m-fit", 3)).toBeNull();
     expect(effectSweep(model, "missing")).toBeNull();
   });
+  it("Shapley 交互指数：两项措施时就是合在一起比各自相加多或少的部分", () => {
+    const model = tiny();
+    model.measures[1].enabled = true;
+    const value = createEvaluator(model),
+      both = value(new Set(["m-fit", "m-cov"])),
+      onlyFit = value(new Set(["m-fit"])),
+      onlyCov = value(new Set(["m-cov"])),
+      none = value(new Set()),
+      result = shapleyInteractions(model);
+    expect(result.exact).toBe(true);
+    expect(result.pairs).toHaveLength(1);
+    expect(result.pairs[0]).toMatchObject({ a: "m-fit", b: "m-cov" });
+    expect(result.pairs[0].value).toBeCloseTo(
+      both - onlyFit - onlyCov + none,
+      12,
+    );
+    // 作用在不同故障模式上，可用度 1 / (1 + ρ) 是凸的：两项一起做比各自相加略多
+    expect(result.pairs[0].value).toBeGreaterThan(0);
+    // 两项都缩短同一段时间：只有更好的一项起作用，是重叠
+    model.measures = [
+      measure(
+        "big",
+        "recover",
+        ["a1"],
+        [{ param: "restart.hours", op: "set", value: 0.1 }],
+      ),
+      measure(
+        "small",
+        "recover",
+        ["a1"],
+        [{ param: "restart.hours", op: "set", value: 0.2 }],
+      ),
+    ];
+    expect(shapleyInteractions(model).pairs[0].value).toBeLessThan(0);
+    // 三项时每一对的交互对第三项在与不在取平均
+    model.measures.push(
+      measure(
+        "cov",
+        "detect",
+        ["b1"],
+        [{ param: "coverage", op: "set", value: 0.95 }],
+      ),
+    );
+    const three = shapleyInteractions(model),
+      v = createEvaluator(model),
+      set = (...ids: string[]) => v(new Set(ids)),
+      expected =
+        (set("big", "small") - set("big") - set("small") + set()) / 2 +
+        (set("big", "small", "cov") -
+          set("big", "cov") -
+          set("small", "cov") +
+          set("cov")) /
+          2;
+    expect(
+      three.pairs.find((p) => p.a === "big" && p.b === "small")!.value,
+    ).toBeCloseTo(expected, 12);
+  });
+  it("设计甜点：达标线、稳健线与计划的相对位置", () => {
+    const model = tiny();
+    model.measures[1].enabled = true;
+    // ρ = 0.05 + 0.075 = 0.125，可用度 88.9%；目标 85%（ρ ≤ 0.1765）
+    model.scenario.target = 0.85;
+    const spots = sweetSpots(model, 0.02),
+      cov = spots.find((s) => s.id === "m-cov")!,
+      fit = spots.find((s) => s.id === "m-fit")!;
+    // m-cov：检出率 c 时 ρ_B = 0.05 × ((1 − c) × 10 + 1)；达标要 0.05 + ρ_B ≤ 1/0.85 − 1
+    const coverageFor = (level: number) =>
+      1 - ((1 / level - 1 - 0.05) / 0.05 - 1) / 10;
+    expect(cov).toMatchObject({ start: 0.8, limit: 1, planned: 0.95 });
+    expect(cov.floor).toBeCloseTo(coverageFor(0.85), 6);
+    expect(cov.sweet).toBeCloseTo(coverageFor(0.87), 6);
+    expect(cov.plannedDegree).toBeCloseTo(0.75, 12);
+    expect(cov.position).toBe("ample");
+    expect(cov.limitAvailability).toBeCloseTo(1 / 1.1, 12);
+    // m-fit：不降故障率（ρ = 0.175）也达标，但到不了稳健目标 87%（ρ ≤ 0.1494）
+    expect(fit.floorDegree).toBe(0);
+    expect(fit.sweet).toBeCloseTo(1 - (1 / 0.87 - 1 - 0.075) / 0.1, 6);
+    expect(fit.marginal).toBeGreaterThan(0);
+    // 余量取大：稳健目标 90% 时计划（88.9%）够不着，m-cov 做到极限（90.9%）才行
+    const strict = sweetSpots(model, 0.05).find((s) => s.id === "m-cov")!;
+    expect(strict.position).toBe("thin");
+    expect(strict.sweet).toBeCloseTo(coverageFor(0.9), 6);
+    // 目标高到谁也够不着
+    model.scenario.target = 0.95;
+    expect(sweetSpots(model).every((s) => s.position === "unreachable")).toBe(
+      true,
+    );
+    // 整体打折：全部措施同时兑现 s 成，ρ = 0.25 − 0.125 s
+    model.scenario.target = 0.85;
+    const joint = jointSweet(model, 0.02);
+    expect(joint.availability).toBeCloseTo(1 / 1.125, 12);
+    expect(joint.floor).toBeCloseTo((0.25 - (1 / 0.85 - 1)) / 0.125, 6);
+    expect(joint.sweet).toBeCloseTo((0.25 - (1 / 0.87 - 1)) / 0.125, 6);
+    expect(jointSweet(model, 0.1).sweet).toBeNull();
+  });
   it("给出每项措施至少要做到计划的几成", () => {
     const model = tiny();
     model.scenario.target = 0.85; // 允许 ρ = 0.17647
@@ -1078,7 +1184,6 @@ describe("验证：独立仿真", () => {
       process = model.measures.find((m) => m.id === "fast-recover")!;
     process.effects[0].value = 0.95;
     process.effects[1].value = seconds(60);
-    process.effects[2].value = seconds(60);
     process.hold = false;
     // 把有提升的措施都用上，留出约 1 个百分点的余量，均值判定才稳定
     const add = priorityPath(model).steps.map((step) => step.id);
@@ -1234,5 +1339,80 @@ describe("模型校验与早期模型", () => {
     ]);
     // 启用“更快恢复”后：0.9×(0.2+0.1+0.3) + 0.1×(8.2+0.1+0.3) = 1.4 小时
     expect(lossPerEvent(applyMeasures(upgraded).modes[0])).toBeCloseTo(1.4, 12);
+  });
+
+  it("甜点路线：没到就补措施、加码参数，高出就去掉和放宽，终点都落在稳健目标上", () => {
+    const seconds = (value: number) => value / 3600,
+      model = defaultCoreModel(),
+      robust = model.scenario.target + 0.01,
+      up = sweetRoute(model);
+    // 默认方案 78%：补措施并在计划值上加码，刚好走到 96%
+    expect(up.direction).toBe("up");
+    expect(up.from).toBeCloseTo(0.7815, 3);
+    expect(up.reached).toBe(true);
+    expect(up.availability).toBeCloseTo(robust, 6);
+    expect(up.moves.map((m) => m.kind)).toContain("add");
+    expect(up.moves.map((m) => m.kind)).toContain("tighten");
+    // 每一步的变化加起来就是终点和起点的差；终点的措施清单可以直接评估
+    expect(up.moves.reduce((sum, m) => sum + m.gain, 0)).toBeCloseTo(
+      up.availability - up.from,
+      9,
+    );
+    expect(
+      analyze({ ...model, measures: up.measures }).design.system.availability,
+    ).toBeCloseTo(up.availability, 9);
+    // 加码有上限：默认最多走完“计划值到理想极限”的一半，回滚耗时不会被推到 0
+    const rollback = up.moves.find(
+      (m) => m.kind === "tighten" && m.param === "restart.hours",
+    )!;
+    expect(rollback.from).toBeCloseTo(seconds(300), 9);
+    expect(rollback.to!).toBeGreaterThanOrEqual(seconds(150) - 1e-12);
+    // 不允许加码时只能靠措施库的计划值：到不了，如实返回能到的最高位置
+    const plain = sweetRoute(model, 0.01, { stretch: 0 });
+    expect(plain.reached).toBe(false);
+    expect(plain.availability).toBeCloseTo(0.9368, 3);
+    expect(plain.moves.every((m) => m.kind === "add")).toBe(true);
+    // 高出甜点的方案：去掉、放宽之后仍然不低于稳健目标，且余量基本用完
+    const rich = defaultCoreModel(),
+      process = rich.measures.find((m) => m.id === "fast-recover")!;
+    process.effects[0].value = 0.95;
+    process.effects[1].value = seconds(60);
+    process.hold = false;
+    for (const m of rich.measures)
+      if (
+        [
+          "fast-recover",
+          "sdc-abft",
+          "sdc-audit",
+          "replay",
+          "sdc-step-recover",
+          "aicore-screening",
+        ].includes(m.id)
+      )
+        m.enabled = true;
+    const down = sweetRoute(rich);
+    expect(down.direction).toBe("down");
+    expect(down.from).toBeGreaterThan(robust);
+    expect(down.availability).toBeGreaterThanOrEqual(robust - 1e-9);
+    expect(down.availability - robust).toBeLessThan(0.001);
+    expect(down.moves.some((m) => m.kind === "remove")).toBe(true);
+    expect(
+      analyze({ ...rich, measures: down.measures }).design.system.availability,
+    ).toBeCloseTo(down.availability, 9);
+    // 暂不优化的措施：其余的到不了甜点时才放进候选，并在路线里写明“解除暂不优化”
+    const heldModel = defaultCoreModel(),
+      heldProcess = heldModel.measures.find((m) => m.id === "fast-recover")!;
+    heldProcess.effects[0].value = 0.95;
+    heldProcess.effects[1].value = seconds(60);
+    expect(heldProcess.hold).toBe(true);
+    const viaHeld = sweetRoute(heldModel, 0.01, { stretch: 0 });
+    expect(viaHeld.usesHeld).toBe(true);
+    expect(viaHeld.reached).toBe(true);
+    expect(viaHeld.moves[0]).toMatchObject({
+      kind: "release",
+      id: "fast-recover",
+    });
+    const after = viaHeld.measures.find((m) => m.id === "fast-recover")!;
+    expect([after.enabled, after.hold]).toEqual([true, false]);
   });
 });

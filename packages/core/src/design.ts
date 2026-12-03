@@ -749,3 +749,647 @@ export function layerPotential(model: CoreModel) {
     ]),
   );
 }
+
+export interface ShapleyInteraction {
+  a: string;
+  b: string;
+  /**
+   * Shapley 交互指数：两项措施放在一起，比各自单独的边际贡献之和多（正，互补）
+   * 或少（负，重叠）多少可用度；对其余措施的各种组合取 Shapley 权重的平均。
+   */
+  value: number;
+}
+/**
+ * 已启用措施两两之间的相互作用。负值说明两项省的是同一段损失（重叠），
+ * 正值说明一项让另一项更有用（互补，例如弹性恢复之后才走得到的 CKPT 回滚优化）。
+ * 措施超过精确枚举上限时不计算。
+ */
+export function shapleyInteractions(
+  model: CoreModel,
+  ids: string[] = enabledIds(model),
+): { pairs: ShapleyInteraction[]; exact: boolean } {
+  const n = ids.length;
+  if (n < 2) return { pairs: [], exact: true };
+  if (n > exactSubsetLimit) return { pairs: [], exact: false };
+  const availabilityOf = createEvaluator(model),
+    size = 1 << n,
+    value = new Float64Array(size);
+  for (let mask = 0; mask < size; mask++)
+    value[mask] = availabilityOf(
+      new Set(ids.filter((_, i) => mask & (1 << i))),
+    );
+  const factorial = [1];
+  for (let i = 1; i <= n; i++) factorial.push(factorial[i - 1] * i);
+  const pairs: ShapleyInteraction[] = [];
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++) {
+      const both = (1 << i) | (1 << j);
+      let total = 0;
+      for (let mask = 0; mask < size; mask++) {
+        if (mask & both) continue;
+        let count = 0;
+        for (let bits = mask; bits; bits &= bits - 1) count++;
+        total +=
+          ((factorial[count] * factorial[n - count - 2]) / factorial[n - 1]) *
+          (value[mask | both] -
+            value[mask | (1 << i)] -
+            value[mask | (1 << j)] +
+            value[mask]);
+      }
+      pairs.push({ a: ids[i], b: ids[j], value: total });
+    }
+  return {
+    pairs: pairs.sort((x, y) => Math.abs(y.value) - Math.abs(x.value)),
+    exact: true,
+  };
+}
+
+export interface SweetSpot {
+  id: string;
+  name: string;
+  category: MeasureCategory;
+  param: Measure["effects"][number]["param"];
+  op: Measure["effects"][number]["op"];
+  /** 参数的起点（不改时的取值）、理想极限和计划取值。 */
+  start: number;
+  limit: number;
+  planned: number;
+  /** 计划取值相当于走了多少改进程度（0 = 不改，1 = 理想极限）。 */
+  plannedDegree: number;
+  /** 做到理想极限时的系统可用度。 */
+  limitAvailability: number;
+  /**
+   * 达标线：其余措施按计划，这个参数至少做到多少，系统刚好达到目标。
+   * null 表示做到极限也不够。
+   */
+  floor: number | null;
+  floorDegree: number | null;
+  /** 甜点（稳健线）：其余措施按计划，这个参数做到多少，系统达到“目标 + 稳健余量”。 */
+  sweet: number | null;
+  sweetDegree: number | null;
+  /**
+   * 计划相对甜点的位置：
+   * unreachable 做到极限也到不了目标；short 低于达标线；thin 达标但余量不足；
+   * sweet 在甜点上；ample 高于甜点，可以放宽。
+   */
+  position: "unreachable" | "short" | "thin" | "sweet" | "ample";
+  /** 在计划的基础上再往极限推进 10% 的改进程度，系统可用度提升多少。 */
+  marginal: number;
+  /** 从计划往回退 10% 的改进程度，系统可用度损失多少。 */
+  backoff: number;
+}
+/**
+ * 设计甜点：每项已启用措施的主要参数做到哪里合适。
+ * 其余措施保持计划值，把这一个参数从“不改”推到理想极限：刚好达到目标的位置是达标线，
+ * 达到“目标 + 稳健余量”的位置是甜点；计划低于达标线是欠设计，明显高于甜点则可以放宽。
+ * 各参数的甜点是在“其余按计划”下分别算的，几项同时放宽时不能各自都取甜点；
+ * 整体能打几折由 jointSweet 给出。
+ */
+export function sweetSpots(model: CoreModel, margin = 0.01): SweetSpot[] {
+  const target = targetAtScale(model, model.scenario.cards),
+    robust = Math.min(0.999999, target + margin),
+    active = new Set(enabledIds(model));
+  return model.measures.flatMap((measure): SweetSpot[] => {
+    const effect = measure.effects[0];
+    if (!measure.enabled || effect.op === "add") return [];
+    const sweep = effectSweep(model, measure.id, 0, 1);
+    if (!sweep) return [];
+    const { start, limit } = sweep,
+      span = limit - start,
+      at = (degree: number) =>
+        createEvaluator({
+          ...model,
+          measures: model.measures.map((m) =>
+            m.id === measure.id
+              ? {
+                  ...m,
+                  effects: m.effects.map((e, i) =>
+                    i === 0 ? { ...e, value: start + degree * span } : e,
+                  ),
+                }
+              : m,
+          ),
+        })(active),
+      plannedDegree = Math.min(1, Math.max(0, (effect.value - start) / span)),
+      full = at(1),
+      // 可用度随改进程度单调上升：二分求刚好达到某个水平的改进程度
+      degreeFor = (level: number) => {
+        if (full < level) return null;
+        if (at(0) >= level) return 0;
+        let low = 0,
+          high = 1;
+        for (let i = 0; i < 40; i++) {
+          const middle = (low + high) / 2;
+          if (at(middle) >= level) high = middle;
+          else low = middle;
+        }
+        return high;
+      },
+      floorDegree = degreeFor(target),
+      sweetDegree = degreeFor(robust),
+      now = at(plannedDegree),
+      tolerance = 0.02;
+    return [
+      {
+        id: measure.id,
+        name: measure.name,
+        category: measure.category,
+        param: effect.param,
+        op: effect.op,
+        start,
+        limit,
+        planned: effect.value,
+        plannedDegree,
+        limitAvailability: full,
+        floor: floorDegree === null ? null : start + floorDegree * span,
+        floorDegree,
+        sweet: sweetDegree === null ? null : start + sweetDegree * span,
+        sweetDegree,
+        position:
+          floorDegree === null
+            ? "unreachable"
+            : plannedDegree < floorDegree - 1e-9
+              ? "short"
+              : sweetDegree === null || plannedDegree < sweetDegree - tolerance
+                ? "thin"
+                : plannedDegree <= sweetDegree + tolerance
+                  ? "sweet"
+                  : "ample",
+        marginal: at(Math.min(1, plannedDegree + 0.1)) - now,
+        backoff: now - at(Math.max(0, plannedDegree - 0.1)),
+      },
+    ];
+  });
+}
+
+/**
+ * 整体甜点：把全部已启用措施的效果同时打折（适用比例统一乘以 s），
+ * 系统刚好达到目标、达到“目标 + 稳健余量”时的 s。s 越小，方案整体的余量越大；
+ * null 表示全部做足也到不了那个水平。
+ */
+export function jointSweet(model: CoreModel, margin = 0.01) {
+  const target = targetAtScale(model, model.scenario.cards),
+    active = new Set(enabledIds(model)),
+    at = (share: number) =>
+      createEvaluator({
+        ...model,
+        measures: model.measures.map((m) =>
+          m.enabled ? { ...m, applicability: m.applicability * share } : m,
+        ),
+      })(active),
+    scaleFor = (level: number) => {
+      if (at(1) < level) return null;
+      if (at(0) >= level) return 0;
+      let low = 0,
+        high = 1;
+      for (let i = 0; i < 40; i++) {
+        const middle = (low + high) / 2;
+        if (at(middle) >= level) high = middle;
+        else low = middle;
+      }
+      return high;
+    };
+  return {
+    target,
+    robust: Math.min(0.999999, target + margin),
+    availability: at(1),
+    floor: scaleFor(target),
+    sweet: scaleFor(Math.min(0.999999, target + margin)),
+  };
+}
+
+export interface SweetMove {
+  /**
+   * add：启用措施库里的一项；release：解除“暂不优化”并启用；tighten：把已启用措施的一个参数再往极限推；
+   * remove：去掉一项；relax：把一个参数往现状放宽。
+   */
+  kind: "add" | "release" | "tighten" | "remove" | "relax";
+  id: string;
+  name: string;
+  category: MeasureCategory;
+  effectIndex?: number;
+  param?: Measure["effects"][number]["param"];
+  op?: Measure["effects"][number]["op"];
+  from?: number;
+  to?: number;
+  /** 这一项动作带来的系统可用度变化：上行为正，下行为负或零。 */
+  gain: number;
+}
+export interface SweetRoute {
+  /** up：还没到稳健目标，往上补；down：高出稳健目标，可以往回收；hold：正好在甜点上。 */
+  direction: "up" | "down" | "hold";
+  target: number;
+  robust: number;
+  /** 当前方案的系统可用度，以及走完路线之后的系统可用度。 */
+  from: number;
+  availability: number;
+  /** 路线终点是否达到（上行）或仍保持（下行）稳健目标。 */
+  reached: boolean;
+  moves: SweetMove[];
+  /** 路线里是否用到了原本“暂不优化”的措施。 */
+  usesHeld: boolean;
+  /** 走完路线之后的措施清单（启用状态和参数取值），可以直接作为新的方案。 */
+  measures: Measure[];
+}
+
+/** 措施某个参数的“不改”起点和理想极限；代价项和没有改进空间的参数返回 null。 */
+function effectRange(model: CoreModel, measure: Measure, index: number) {
+  const effect = measure.effects[index];
+  if (!effect || effect.op === "add") return null;
+  const { param, op } = effect,
+    values =
+      param === "overhead"
+        ? [model.scenario.overhead]
+        : model.modes
+            .filter((mode) => measure.modeIds.includes(mode.id))
+            .map((mode) => readParam(mode, param)),
+    start =
+      op !== "set"
+        ? 0
+        : !values.length
+          ? effect.value
+          : higherIsBetter(param)
+            ? Math.min(...values)
+            : Math.max(...values),
+    limit =
+      op === "subtract"
+        ? largestBase(model, measure, param)
+        : op === "reduce" || higherIsBetter(param)
+          ? 1
+          : 0;
+  return Math.abs(limit - start) < 1e-15 ? null : { start, limit };
+}
+
+/**
+ * 走到设计甜点的路线。甜点 = 目标 + 稳健余量。
+ *
+ * 还没到甜点时（上行）：每一步在“启用一项措施”和“把一个已启用参数往理想极限再推 10%”里
+ * 选系统可用度提升最大的一个动作，直到刚好到达甜点；最后一步按需要的幅度截断，不多做。
+ * 参数不会一路推到“耗时为 0”这样的理想极限：每个参数最多在计划值的基础上再走完
+ * “计划值到理想极限”这段的 stretch 比例（默认一半）。先不动“暂不优化”的措施，到不了时再把它们放进候选。
+ *
+ * 高出甜点时（下行）：先去掉“去掉后仍在甜点之上”的措施（去掉反而更高的先去，
+ * 其余先去证据最弱的），再按放宽到底损失从小到大，把参数逐个往现状放宽，直到余量刚好用完。
+ *
+ * 两个方向都把“往极限走 10%”当作同样的一步，没有计入各参数实际的实现成本；
+ * 结果是一条可行路线，不是唯一解。
+ */
+export function sweetRoute(
+  model: CoreModel,
+  margin = 0.01,
+  options: { stretch?: number } = {},
+): SweetRoute {
+  const stretch = Math.min(1, Math.max(0, options.stretch ?? 0.5)),
+    target = targetAtScale(model, model.scenario.cards),
+    robust = Math.min(0.999999, target + margin),
+    copy = (list: Measure[]) =>
+      list.map((m) => ({ ...m, effects: m.effects.map((e) => ({ ...e })) })),
+    evaluate = (list: Measure[]) =>
+      createEvaluator({ ...model, measures: list })(
+        new Set(list.filter((m) => m.enabled).map((m) => m.id)),
+      ),
+    ranges = new Map(
+      model.measures.map((m) => [
+        m.id,
+        m.effects.map((_, i) => effectRange(model, m, i)),
+      ]),
+    ),
+    degreeOf = (measure: Measure, index: number) => {
+      const range = ranges.get(measure.id)![index]!;
+      return Math.min(
+        1,
+        Math.max(
+          0,
+          (measure.effects[index].value - range.start) /
+            (range.limit - range.start),
+        ),
+      );
+    },
+    valueAt = (measure: Measure, index: number, degree: number) => {
+      const range = ranges.get(measure.id)![index]!;
+      return range.start + degree * (range.limit - range.start);
+    },
+    withValue = (
+      list: Measure[],
+      id: string,
+      index: number,
+      value: number,
+    ): Measure[] =>
+      list.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              effects: m.effects.map((e, i) =>
+                i === index ? { ...e, value } : e,
+              ),
+            }
+          : m,
+      ),
+    // 每个参数的加码上限：在计划值的基础上，最多再走完“计划值到理想极限”这段的 stretch 比例
+    caps = new Map(
+      model.measures.map((m) => [
+        m.id,
+        m.effects.map((_, i) => {
+          if (!ranges.get(m.id)![i]) return 0;
+          const planned = degreeOf(m, i);
+          return planned + stretch * (1 - planned);
+        }),
+      ]),
+    ),
+    from = evaluate(model.measures),
+    tolerance = 1e-9;
+
+  /** 记一笔动作：同一措施同一参数的多步合并成一行。 */
+  const note = (moves: SweetMove[], move: SweetMove) => {
+    const found = moves.find(
+      (m) =>
+        m.kind === move.kind &&
+        m.id === move.id &&
+        m.effectIndex === move.effectIndex,
+    );
+    if (found) {
+      found.to = move.to;
+      found.gain += move.gain;
+    } else moves.push(move);
+  };
+
+  function climb(allowHeld: boolean, level: number) {
+    let list = copy(model.measures),
+      current = from;
+    const moves: SweetMove[] = [],
+      held = new Set(model.measures.filter(isHeld).map((m) => m.id)),
+      released: SweetMove[] = [];
+    // “暂不优化”的措施按计划值往往等于现状，单看启用没有收益：
+    // 先把它们放进方案，后面它的参数被加码、或启用本身有收益时才记入路线
+    if (allowHeld)
+      for (const measure of model.measures.filter(isHeld)) {
+        const next = list.map((m) =>
+            m.id === measure.id ? { ...m, enabled: true, hold: false } : m,
+          ),
+          value = evaluate(next);
+        if (value < current - 1e-9) continue;
+        released.push({
+          kind: "release",
+          id: measure.id,
+          name: measure.name,
+          category: measure.category,
+          gain: value - current,
+        });
+        list = next;
+        current = value;
+      }
+    for (let round = 0; round < 400 && current < level - tolerance; round++) {
+      let best: {
+        list: Measure[];
+        value: number;
+        move: SweetMove;
+        tighten?: { id: string; index: number; degree: number; cap: number };
+      } | null = null;
+      const consider = (candidate: NonNullable<typeof best>) => {
+        if (!best || candidate.value > best.value) best = candidate;
+      };
+      for (const measure of list) {
+        const base = {
+          id: measure.id,
+          name: measure.name,
+          category: measure.category,
+        };
+        if (!measure.enabled) {
+          if (held.has(measure.id) && !allowHeld) continue;
+          const next = list.map((m) =>
+              m.id === measure.id ? { ...m, enabled: true, hold: false } : m,
+            ),
+            value = evaluate(next);
+          consider({
+            list: next,
+            value,
+            move: {
+              ...base,
+              kind: held.has(measure.id) ? "release" : "add",
+              gain: value - current,
+            },
+          });
+          continue;
+        }
+        measure.effects.forEach((effect, index) => {
+          if (!ranges.get(measure.id)![index]) return;
+          const degree = degreeOf(measure, index),
+            cap = caps.get(measure.id)![index];
+          if (degree >= cap - 1e-9) return;
+          const to = valueAt(measure, index, Math.min(cap, degree + 0.1)),
+            next = withValue(list, measure.id, index, to),
+            value = evaluate(next);
+          consider({
+            list: next,
+            value,
+            move: {
+              ...base,
+              kind: "tighten",
+              effectIndex: index,
+              param: effect.param,
+              op: effect.op,
+              from: effect.value,
+              to,
+              gain: value - current,
+            },
+            tighten: { id: measure.id, index, degree, cap },
+          });
+        });
+      }
+      const chosen = best as {
+        list: Measure[];
+        value: number;
+        move: SweetMove;
+        tighten?: { id: string; index: number; degree: number; cap: number };
+      } | null;
+      if (!chosen || chosen.value - current <= 1e-7) break;
+      // 最后一步会越过甜点：只推到刚好到达的幅度
+      if (chosen.tighten && chosen.value > level) {
+        const { id, index, degree, cap } = chosen.tighten,
+          measure = list.find((m) => m.id === id)!;
+        let low = degree,
+          high = Math.min(cap, degree + 0.1);
+        for (let i = 0; i < 30; i++) {
+          const middle = (low + high) / 2;
+          if (
+            evaluate(
+              withValue(list, id, index, valueAt(measure, index, middle)),
+            ) >= level
+          )
+            high = middle;
+          else low = middle;
+        }
+        const to = valueAt(measure, index, high);
+        chosen.list = withValue(list, id, index, to);
+        chosen.value = evaluate(chosen.list);
+        chosen.move.to = to;
+        chosen.move.gain = chosen.value - current;
+      }
+      note(moves, chosen.move);
+      list = chosen.list;
+      current = chosen.value;
+    }
+    // 解除暂不优化的措施：真正用上的才写进路线，排在它的参数加码之前
+    const used = released.filter(
+      (r) => r.gain > 1e-7 || moves.some((m) => m.id === r.id),
+    );
+    for (const r of [...used].reverse()) {
+      const at = moves.findIndex((m) => m.id === r.id);
+      moves.splice(at < 0 ? 0 : at, 0, r);
+    }
+    // 放进了方案但没有用上的“暂不优化”措施恢复原样
+    const idle = new Set(
+      released.filter((r) => !used.includes(r)).map((r) => r.id),
+    );
+    return {
+      moves,
+      availability: current,
+      list: list.map((m) =>
+        idle.has(m.id) ? { ...m, enabled: false, hold: true } : m,
+      ),
+    };
+  }
+
+  function descend(level: number) {
+    let list = copy(model.measures),
+      current = from;
+    const moves: SweetMove[] = [];
+    // 先去掉整项：去掉后仍不低于甜点的，损失最小的先去
+    for (;;) {
+      const options = list
+        .filter((m) => m.enabled)
+        .map((measure) => {
+          const next = list.map((m) =>
+            m.id === measure.id ? { ...m, enabled: false } : m,
+          );
+          return { measure, next, value: evaluate(next) };
+        })
+        .filter((o) => o.value >= level - tolerance)
+        // 去掉反而更高的先去；其余先去证据最弱的，同档里损失小的先去
+        .sort(
+          (a, b) =>
+            Number(b.value > current) - Number(a.value > current) ||
+            evidenceRank[b.measure.evidence] -
+              evidenceRank[a.measure.evidence] ||
+            b.value - a.value,
+        );
+      if (!options.length) break;
+      const { measure, next, value } = options[0];
+      moves.push({
+        kind: "remove",
+        id: measure.id,
+        name: measure.name,
+        category: measure.category,
+        gain: value - current,
+      });
+      list = next;
+      current = value;
+    }
+    // 再放宽参数：放宽到底损失小的先放，放到余量用完为止
+    const knobs = list
+      .filter((m) => m.enabled)
+      .flatMap((measure) =>
+        measure.effects.flatMap((effect, index) => {
+          if (!ranges.get(measure.id)![index]) return [];
+          const degree = degreeOf(measure, index);
+          if (degree <= 1e-9) return [];
+          return [
+            {
+              measure,
+              effect,
+              index,
+              degree,
+              loss:
+                current -
+                evaluate(
+                  withValue(
+                    list,
+                    measure.id,
+                    index,
+                    valueAt(measure, index, 0),
+                  ),
+                ),
+            },
+          ];
+        }),
+      )
+      .sort((a, b) => a.loss - b.loss);
+    for (const knob of knobs) {
+      if (current <= level + 1e-7) break;
+      const { measure, effect, index, degree } = knob,
+        at = (d: number) =>
+          evaluate(
+            withValue(list, measure.id, index, valueAt(measure, index, d)),
+          );
+      let low = 0,
+        high = degree;
+      if (at(0) < level) {
+        // low 不满足、high 满足：二分求还能保持甜点的最小改进程度
+        for (let i = 0; i < 30; i++) {
+          const middle = (low + high) / 2;
+          if (at(middle) >= level) high = middle;
+          else low = middle;
+        }
+      } else high = 0;
+      if (degree - high < 0.005) continue;
+      const to = valueAt(measure, index, high),
+        next = withValue(list, measure.id, index, to),
+        value = evaluate(next);
+      moves.push({
+        kind: "relax",
+        id: measure.id,
+        name: measure.name,
+        category: measure.category,
+        effectIndex: index,
+        param: effect.param,
+        op: effect.op,
+        from: effect.value,
+        to,
+        gain: value - current,
+      });
+      list = next;
+      current = value;
+    }
+    return { moves, availability: current, list };
+  }
+
+  const anyHeld = model.measures.some(isHeld),
+    common = { target, robust, from };
+  if (Math.abs(from - robust) <= 5e-5)
+    return {
+      ...common,
+      direction: "hold",
+      availability: from,
+      reached: true,
+      moves: [],
+      usesHeld: false,
+      measures: copy(model.measures),
+    };
+  if (from > robust) {
+    const down = descend(robust);
+    return {
+      ...common,
+      direction: "down",
+      availability: down.availability,
+      reached: true,
+      moves: down.moves,
+      usesHeld: false,
+      measures: down.list,
+    };
+  }
+  // 先不动“暂不优化”的措施；到不了甜点时再把它们放进候选
+  const plain = climb(false, robust),
+    up =
+      plain.availability >= robust - tolerance || !anyHeld
+        ? plain
+        : climb(true, robust);
+  return {
+    ...common,
+    direction: "up",
+    availability: up.availability,
+    reached: up.availability >= robust - tolerance,
+    moves: up.moves,
+    usesHeld: up.moves.some((m) => m.kind === "release"),
+    measures: up.list,
+  };
+}

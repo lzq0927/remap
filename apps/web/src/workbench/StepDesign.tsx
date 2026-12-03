@@ -18,6 +18,7 @@ import {
   effectSweep,
   evidenceStateNames,
   higherIsBetter,
+  jointSweet,
   layerOf,
   loadByStage,
   measureCategoryNames,
@@ -27,7 +28,10 @@ import {
   priorityPath,
   readParam,
   shapley,
+  shapleyInteractions,
+  sweetRoute,
   solveEffect,
+  sweetSpots,
   systemStageValues,
   type DoseResponse,
   type Measure,
@@ -37,6 +41,8 @@ import {
   type MeasureLayer,
   type MeasureParam,
   type PathOrder,
+  type SweetMove,
+  type SweetSpot,
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import { usageText } from "./StepAssess";
@@ -409,6 +415,8 @@ export default function StepDesign() {
       <BenefitSection />
       <PathSection />
       <StageValueSection />
+      <InteractionSection />
+      <SweetSection />
       <FocusSection />
 
       {/* 五个规模下每项措施单独值多少：域级约束研究里默认展开，其余场景按需展开 */}
@@ -1245,8 +1253,9 @@ function StageValueSection() {
         </div>
       </div>
       <p className="rw-lead">
-        一个环节的价值 = 到达概率 × [成功率 × 成功所避免的后续时间 −
-        本环节耗时]，所以同一个机制的价值会随上下游变化。
+        一个环节的价值 = 到达概率 × [成功率 × (成功所避免的后续时间 − 成功耗时)
+        − 失败率 ×
+        失败耗时]，所以同一个机制的价值会随上下游变化。失败不耗时的环节，只要成功耗时短于它避免的后续时间，任何成功率都不亏，成功率越高拿得越多。
         {best && best.value > 0 && (
           <>
             {" "}
@@ -1333,7 +1342,9 @@ function StageValueSection() {
                         "按现在的耗时，成功率 100% 也不够"
                       ) : (
                         <>
-                          成功率 ≥ {percent(row.breakevenSuccess, 0)}
+                          {row.breakevenSuccess <= 1e-9
+                            ? "失败不耗时，能成功就不亏"
+                            : `成功率 ≥ ${percent(row.breakevenSuccess, 0)}`}
                           {row.breakevenTimeFactor !== null &&
                             Number.isFinite(row.breakevenTimeFactor) && (
                               <small className="rw-focus-min">
@@ -1357,6 +1368,7 @@ function StageValueSection() {
                         <Status tone="good">
                           划算
                           {margin !== null &&
+                            (row.breakevenSuccess ?? 0) > 1e-9 &&
                             `，成功率余量 ${(margin * 100).toFixed(0)} 个点`}
                         </Status>
                       )}
@@ -1371,6 +1383,605 @@ function StageValueSection() {
       <p className="rw-hint">
         “这一环的价值”是把所有故障模式的这一级同时去掉后，系统可用度掉多少；负数表示去掉它反而更高。“盈亏平衡点”是其余不变时，这一级的成功率至少做到多少（或耗时最多多长）才不亏，可直接作为落在这一环上的机制的指标下限。“成功后不省时间”说明这一级成功之后仍要走后面的环节：它的价值只能来自让后面的环节更快或更可靠，需要在恢复阶梯里给后一级填“接力参数”才能体现。兜底的最后一级不参与比较；单个故障模式的环节价值见第
         2 步的恢复链。
+      </p>
+    </section>
+  );
+}
+
+/**
+ * Shapley 深入一层：把分摊贡献按层和环节类别汇总，并给出措施两两之间的相互作用——
+ * 哪些省的是同一段损失（重叠），哪些要靠对方才显出作用（互补）。
+ */
+function InteractionSection() {
+  const { model, analysis } = useWorkbench(),
+    tooltip = useTooltip();
+  const enabled = model.measures.filter((m) => m.enabled);
+  const interactions = useMemo(() => shapleyInteractions(model), [model]);
+  if (enabled.length < 2) return null;
+  const share = new Map(
+      analysis.contributions.items.map((c) => [c.id, c.shapley] as const),
+    ),
+    nameOf = (id: string) =>
+      model.measures.find((m) => m.id === id)?.name ?? id,
+    total =
+      analysis.design.system.availability -
+      analysis.baseline.system.availability,
+    groups = (
+      [
+        ["prevent", "降低失效率（组件级）"],
+        ["detect", "检测"],
+        ["recover", "恢复"],
+        ["contain", "隔离与弹性"],
+        ["checkpoint", "检查点"],
+      ] as const
+    )
+      .map(([category, name]) => {
+        const items = enabled.filter((m) => m.category === category);
+        return {
+          category,
+          name,
+          count: items.length,
+          value: items.reduce((sum, m) => sum + (share.get(m.id) ?? 0), 0),
+        };
+      })
+      .filter((g) => g.count > 0),
+    groupMax = Math.max(...groups.map((g) => Math.abs(g.value)), 1e-9),
+    pairs = interactions.pairs.filter((p) => Math.abs(p.value) >= 0.002),
+    shown = pairs.slice(0, 8),
+    pairMax = Math.max(...shown.map((p) => Math.abs(p.value)), 1e-9),
+    overlap = pairs.filter((p) => p.value < 0),
+    synergy = pairs.filter((p) => p.value > 0),
+    // 单项收益之和与实际合计的差，就是相互作用的净效果
+    standaloneSum = analysis.contributions.items
+      .filter((c) => c.enabled)
+      .reduce((sum, c) => sum + c.standalone, 0),
+    // 每项措施的定位：单独做、分摊、最后加三个数放在一起看，它是独立的、被别人削弱的，还是靠别人放大的
+    roles = analysis.contributions.items
+      .filter((c) => c.enabled)
+      .sort((a, b) => b.shapley - a.shapley)
+      .map((c) => {
+        const partner = interactions.pairs.find(
+            (p) => (p.a === c.id || p.b === c.id) && Math.abs(p.value) >= 0.002,
+          ),
+          other = partner
+            ? nameOf(partner.a === c.id ? partner.b : partner.a)
+            : null,
+          role: { tone: Tone; text: string; note: string } =
+            c.marginal < -1e-4
+              ? {
+                  tone: "bad",
+                  text: "负收益",
+                  note: "其余措施都在时，加上它系统可用度反而更低",
+                }
+              : c.marginal < c.standalone * 0.6 - 1e-4
+                ? {
+                    tone: "warn",
+                    text: "被重叠削弱",
+                    note: other
+                      ? `和“${other}”省的是同一段损失，后做的那项收益打折`
+                      : "和其余措施省的是同一段损失",
+                  }
+                : c.marginal > c.standalone * 1.2 + 1e-3
+                  ? {
+                      tone: "good",
+                      text: "靠配合放大",
+                      note: other
+                        ? `有“${other}”在，它才更有用`
+                        : "其余措施在时它更有用",
+                    }
+                  : {
+                      tone: "idle",
+                      text: "基本独立",
+                      note: "先做后做收益差不多",
+                    };
+        return { ...c, partner, other, role };
+      });
+  return (
+    <section className="rw-card" aria-label="贡献与相互作用">
+      <div className="rw-card-head">
+        <h2>贡献与相互作用：谁贡献多少，谁和谁重叠</h2>
+        <span className="rw-legend">
+          <span className="rw-key is-overlap" />
+          重叠（省的是同一段损失）
+          <span className="rw-key is-synergy" />
+          互补（一项让另一项更有用）
+        </span>
+      </div>
+      <p className="rw-lead">
+        {enabled.length} 项措施单独做的收益相加是 <b>{points(standaloneSum)}</b>
+        ，放在一起实际只有 <b>{points(total)}</b>
+        ，差的 {points(total - standaloneSum)} 来自措施之间的相互作用。
+        {overlap[0] && (
+          <>
+            {" "}
+            重叠最大的是“{nameOf(overlap[0].a)}”和“{nameOf(overlap[0].b)}”（
+            {points(overlap[0].value)}
+            ）：两者省的是同一批故障的损失，只做其中一项时各自的收益都更大。
+          </>
+        )}
+        {synergy[0] && (
+          <>
+            {" "}
+            互补最强的是“{nameOf(synergy[0].a)}”和“{nameOf(synergy[0].b)}”（
+            {points(synergy[0].value)}）。
+          </>
+        )}
+      </p>
+      <div className="rw-grid is-half rw-interact">
+        <div>
+          <h3 className="rw-subhead">
+            分摊贡献按环节汇总<small>各项之和等于总提升 {points(total)}</small>
+          </h3>
+          <ul className="rw-groupbars">
+            {groups.map((g) => (
+              <li key={g.category}>
+                <span>
+                  {g.name}
+                  <small> {g.count} 项</small>
+                </span>
+                <span className="rw-groupbar">
+                  <i
+                    className={"is-" + layerTone(g.category)}
+                    style={{
+                      width: (Math.abs(g.value) / groupMax) * 100 + "%",
+                    }}
+                  />
+                </span>
+                <em className={g.value < 0 ? "rw-warn-text" : ""}>
+                  {points(g.value)}
+                </em>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <h3 className="rw-subhead">
+            两两相互作用
+            <small>Shapley 交互指数，绝对值最大的 {shown.length} 对</small>
+          </h3>
+          {!interactions.exact ? (
+            <p className="rw-empty">
+              已启用的措施超过精确枚举的上限，不计算两两相互作用。
+            </p>
+          ) : shown.length === 0 ? (
+            <p className="rw-empty">这组措施之间几乎没有相互作用。</p>
+          ) : (
+            <ul className="rw-pairs">
+              {shown.map((pair) => (
+                <li
+                  key={pair.a + pair.b}
+                  tabIndex={0}
+                  {...tooltip.bind(
+                    <>
+                      <strong>{points(pair.value)}</strong>
+                      <span>
+                        {nameOf(pair.a)} × {nameOf(pair.b)}：
+                        {pair.value < 0
+                          ? "重叠，两项都做时合计收益比各自之和少"
+                          : "互补，两项都做时合计收益比各自之和多"}
+                      </span>
+                    </>,
+                  )}
+                >
+                  <span className="rw-pair-name">
+                    {nameOf(pair.a)} × {nameOf(pair.b)}
+                  </span>
+                  <span className="rw-pairbar">
+                    <i
+                      className={pair.value < 0 ? "is-overlap" : "is-synergy"}
+                      style={{
+                        width: (Math.abs(pair.value) / pairMax) * 50 + "%",
+                        [pair.value < 0 ? "right" : "left"]: "50%",
+                      }}
+                    />
+                  </span>
+                  <em>{points(pair.value)}</em>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      <h3 className="rw-subhead">
+        每项措施的定位<small>单独做、分摊、最后加放在一起看</small>
+      </h3>
+      <div className="rw-table-wrap">
+        <table className="rw-table is-compact" aria-label="每项措施的定位">
+          <thead>
+            <tr>
+              <th>措施</th>
+              <th className="is-num">单独做</th>
+              <th className="is-num">Shapley 分摊</th>
+              <th className="is-num">最后加（去掉它的损失）</th>
+              <th>相互作用最大的对象</th>
+              <th>定位</th>
+            </tr>
+          </thead>
+          <tbody>
+            {roles.map((r) => (
+              <tr key={r.id}>
+                <th scope="row">{r.name}</th>
+                <td className="is-num">{points(r.standalone)}</td>
+                <td className="is-num">
+                  <b>{points(r.shapley)}</b>
+                </td>
+                <td className="is-num">{points(r.marginal)}</td>
+                <td>
+                  {r.partner && r.other
+                    ? `${r.other}（${r.partner.value < 0 ? "重叠" : "互补"} ${points(r.partner.value)}）`
+                    : "—"}
+                </td>
+                <td>
+                  <Status tone={r.role.tone}>{r.role.text}</Status>
+                  <small className="rw-role-note">{r.role.note}</small>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="rw-hint">
+        Shapley
+        值把总提升按所有先后顺序的平均边际收益分给每项措施，各项之和等于总提升，可以按层、按环节相加。“单独做”是只上这一项，“最后加”是其余都在时再加它：最后加远小于单独做，说明它被重叠削弱，资源紧时可以后做；最后加大于单独做，说明它靠别的措施放大，要一起做；最后加为负，说明在这组措施里它是负收益，原因见“恢复链各环节的价值”。两两相互作用用
+        Shapley
+        交互指数：两项放在一起，比各自单独的边际贡献之和多或少多少，对其余措施的各种组合取平均。负值说明两项是替代关系，资源有限时可以只重点做一项；正值说明两项要一起做才划算。
+      </p>
+      {tooltip.node}
+    </section>
+  );
+}
+
+const sweetText: Record<SweetSpot["position"], { tone: Tone; text: string }> = {
+  unreachable: { tone: "bad", text: "做到极限也不够" },
+  short: { tone: "bad", text: "低于达标线" },
+  thin: { tone: "warn", text: "达标，余量不足" },
+  sweet: { tone: "good", text: "在甜点上" },
+  ample: { tone: "good", text: "高于甜点，可放宽" },
+};
+
+/**
+ * 设计甜点：稳健目标 = 目标 + 窗口余量；每个参数的达标线、甜点和计划各在哪里，
+ * 方案整体还能打几折，以及没到甜点时还要补什么。
+ */
+function SweetSection() {
+  const { model, analysis, verification, stale, update } = useWorkbench(),
+    measured = !stale && verification?.design.robustMargin !== undefined,
+    [custom, setCustom] = useState<number | null>(null),
+    margin = custom ?? (measured ? verification!.design.robustMargin! : 0.01);
+  const result = useMemo(
+    () => ({
+      spots: sweetSpots(model, margin),
+      joint: jointSweet(model, margin),
+    }),
+    [model, margin],
+  );
+  // 怎么走到甜点：没到就补措施、加码参数；高出就去掉、放宽
+  const [stretch, setStretch] = useState(0.5),
+    route = useMemo(
+      () => sweetRoute(model, margin, { stretch }),
+      [model, margin, stretch],
+    );
+  const { spots, joint } = result;
+  if (!spots.length) return null;
+  const target = joint.target,
+    design = analysis.design.system.availability,
+    text = (spot: SweetSpot, value: number) =>
+      spot.op === "reduce"
+        ? "降低 " + percent(value, 0)
+        : spot.op === "subtract"
+          ? "减少 " + formatParam(spot.param, value)
+          : isRatio(spot.param)
+            ? Number((value * 100).toFixed(1)) + "%"
+            : formatParam(spot.param, value),
+    moveText = (move: SweetMove, value: number) =>
+      move.op === "reduce"
+        ? "降低 " + percent(value, 0)
+        : move.op === "subtract"
+          ? "减少 " + formatParam(move.param!, value)
+          : isRatio(move.param!)
+            ? Number((value * 100).toFixed(1)) + "%"
+            : formatParam(move.param!, value),
+    kinds: Record<SweetMove["kind"], string> = {
+      add: "启用",
+      release: "纳入设计",
+      tighten: "加码",
+      remove: "去掉",
+      relax: "放宽",
+    },
+    count = (kind: SweetMove["kind"]) =>
+      route.moves.filter((m) => m.kind === kind).length,
+    // 逐步累计的系统可用度
+    running = route.moves.reduce<number[]>(
+      (list, m) => [...list, (list[list.length - 1] ?? route.from) + m.gain],
+      [],
+    ),
+    summary = [
+      count("add") && `启用 ${count("add")} 项措施`,
+      count("release") && `把 ${count("release")} 项暂不优化的措施纳入设计`,
+      count("tighten") && `${count("tighten")} 个参数在计划值上加码`,
+      count("remove") && `去掉 ${count("remove")} 项措施`,
+      count("relax") && `放宽 ${count("relax")} 个参数`,
+    ]
+      .filter(Boolean)
+      .join("，"),
+    adopt = () =>
+      update((d) => {
+        for (const measure of d.measures) {
+          const next = route.measures.find((m) => m.id === measure.id);
+          if (!next) continue;
+          measure.enabled = next.enabled;
+          measure.hold = next.hold;
+          next.effects.forEach((effect, i) => {
+            measure.effects[i].value = effect.value;
+          });
+        }
+      });
+  return (
+    <section className="rw-card" aria-label="设计甜点">
+      <div className="rw-card-head">
+        <h2>设计甜点：每个参数做到哪里合适</h2>
+        <label className="rw-inline-field">
+          <span>
+            稳健余量
+            <small>
+              {custom !== null
+                ? "手动设定"
+                : measured
+                  ? "取自独立验证"
+                  : "未运行验证，暂取 1 pp"}
+            </small>
+          </span>
+          <NumberField
+            label="稳健余量（百分点）"
+            value={margin}
+            factor={100}
+            min={0}
+            max={0.2}
+            digits={2}
+            suffix="pp"
+            width={110}
+            onCommit={(value) => setCustom(value)}
+          />
+        </label>
+      </div>
+      <p className="rw-lead">
+        均值刚好达标时，会有相当一部分周因为波动而不达标。<b>稳健目标</b> = 目标{" "}
+        {percent(target)} + 余量 {points(margin).replace("+", "")} ={" "}
+        <b>{percent(joint.robust)}</b>
+        ；甜点就是刚好做到稳健目标的位置：低于它不稳，高出很多则是过度设计。
+        当前方案 <b>{percent(design)}</b>，
+        {design < target
+          ? `还没有达到目标，差 ${((target - design) * 100).toFixed(2)} pp。`
+          : design < joint.robust
+            ? `达到了目标，但离稳健目标还差 ${((joint.robust - design) * 100).toFixed(2)} pp。`
+            : `已高于稳健目标 ${((design - joint.robust) * 100).toFixed(2)} pp。`}
+        {joint.floor !== null && joint.floor > 0 && (
+          <>
+            {" "}
+            全部措施的效果同时兑现到 <b>{percent(joint.floor, 1)}</b> 才达标
+            {joint.sweet !== null && joint.sweet > 0
+              ? `，兑现到 ${percent(joint.sweet, 1)} 达到稳健目标。`
+              : "。"}
+          </>
+        )}
+      </p>
+      <div className="rw-route" role="group" aria-label="走到甜点的路线">
+        <div className="rw-route-head">
+          <h3 className="rw-subhead">
+            {route.direction === "up"
+              ? "怎么走到甜点"
+              : route.direction === "down"
+                ? "余量可以怎么收回"
+                : "已经在甜点上"}
+            <small>
+              {route.direction === "up"
+                ? "每一步选提升最大的动作，走到稳健目标就停"
+                : route.direction === "down"
+                  ? "先去掉证据最弱的，再放宽损失最小的参数"
+                  : "不需要调整"}
+            </small>
+          </h3>
+          {route.direction === "up" && (
+            <label className="rw-inline-field">
+              <span>
+                参数加码上限
+                <small>计划值到理想极限之间最多再走多少</small>
+              </span>
+              <select
+                aria-label="参数加码上限"
+                value={stretch}
+                onChange={(event) => setStretch(Number(event.target.value))}
+              >
+                <option value={0}>不加码，只用计划值</option>
+                <option value={0.25}>再走 25%</option>
+                <option value={0.5}>再走一半</option>
+                <option value={0.8}>再走 80%</option>
+                <option value={1}>到理想极限</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {route.direction !== "hold" && (
+          <p className={"rw-alert " + (route.reached ? "is-info" : "is-warn")}>
+            {route.direction === "up" ? (
+              route.reached ? (
+                <>
+                  从 <b>{percent(route.from)}</b> 走到{" "}
+                  <b>{percent(route.availability)}</b>：{summary}。
+                  {route.usesHeld &&
+                    " 不动“暂不优化”的措施到不了稳健目标，路线里把它纳入了设计。"}
+                </>
+              ) : (
+                <>
+                  按这个加码上限，{summary || "没有可做的动作"}，最高只到{" "}
+                  <b>{percent(route.availability)}</b>，离稳健目标还差{" "}
+                  <b>
+                    {((route.robust - route.availability) * 100).toFixed(2)} pp
+                  </b>
+                  ：要放开加码上限，或者往措施库里补新的机制。
+                </>
+              )
+            ) : (
+              <>
+                当前方案比稳健目标高{" "}
+                {((route.from - route.robust) * 100).toFixed(2)} pp。
+                {route.moves.length ? (
+                  <>
+                    {summary}之后仍有 <b>{percent(route.availability)}</b>
+                    ，不低于稳健目标。
+                  </>
+                ) : (
+                  "余量不大，没有可以整项去掉或明显放宽的参数。"
+                )}
+              </>
+            )}
+          </p>
+        )}
+        {route.moves.length > 0 && (
+          <>
+            <div className="rw-table-wrap">
+              <table className="rw-table is-compact" aria-label="甜点路线">
+                <thead>
+                  <tr>
+                    <th>步骤</th>
+                    <th>动作</th>
+                    <th>措施 · 参数</th>
+                    <th>取值</th>
+                    <th className="is-num">可用度变化</th>
+                    <th className="is-num">累计</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {route.moves.map((move, i) => (
+                    <tr key={move.kind + move.id + (move.effectIndex ?? "")}>
+                      <td>{i + 1}</td>
+                      <td>
+                        <span className={"rw-move is-" + move.kind}>
+                          {kinds[move.kind]}
+                        </span>
+                      </td>
+                      <th scope="row">
+                        {move.name}
+                        {move.param && (
+                          <small> · {measureParamNames[move.param]}</small>
+                        )}
+                      </th>
+                      <td>
+                        {move.param && move.from !== undefined
+                          ? `${moveText(move, move.from)} → ${moveText(move, move.to!)}`
+                          : move.kind === "release"
+                            ? "解除“暂不优化”，按计划值启用"
+                            : move.kind === "add"
+                              ? "按计划值启用"
+                              : "不做"}
+                      </td>
+                      <td className="is-num">{points(move.gain)}</td>
+                      <td className="is-num">{percent(running[i])}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="rw-route-foot">
+              <button className="rw-button" onClick={adopt}>
+                按这条路线调整方案
+              </button>
+              <span className="rw-hint">
+                {route.direction === "up"
+                  ? "加码后的取值超出了原计划，采纳前要确认技术上做得到；每个参数“往极限再走 10%”被当作同样的一步，没有计入实现成本，这是一条可行路线，不是唯一解。"
+                  : "去掉和放宽省下的是投入，换来的是余量刚好用完；先去掉的是证据最弱的措施，可以按实际成本换成别的组合。"}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+      <div
+        className="rw-sweet"
+        role="table"
+        aria-label="各参数的达标线、甜点与计划"
+      >
+        <div className="rw-sweet-row is-head" role="row">
+          <span role="columnheader">措施 · 主要参数</span>
+          <span role="columnheader">
+            现状 → 理想极限
+            <small>　红：不达标　黄：达标但余量不足　绿：稳健</small>
+          </span>
+          <span role="columnheader">达标线</span>
+          <span role="columnheader">甜点</span>
+          <span role="columnheader">计划</span>
+          <span role="columnheader">判断</span>
+          <span role="columnheader" className="is-num">
+            再加码 10%
+          </span>
+        </div>
+        {spots.map((spot) => {
+          const verdict = sweetText[spot.position],
+            floor = spot.floorDegree,
+            sweet = spot.sweetDegree;
+          return (
+            <div key={spot.id} className="rw-sweet-row" role="row">
+              <span role="rowheader" className="rw-benefit-name">
+                <b>{spot.name}</b>
+                <small>{measureParamNames[spot.param]}</small>
+              </span>
+              <span
+                role="cell"
+                className="rw-sweet-track"
+                aria-label={`${spot.name}：计划在改进程度 ${percent(spot.plannedDegree, 0)}`}
+              >
+                <i
+                  className="is-short"
+                  style={{ left: 0, width: (floor ?? 1) * 100 + "%" }}
+                />
+                {floor !== null && (
+                  <i
+                    className="is-thin"
+                    style={{
+                      left: floor * 100 + "%",
+                      width: ((sweet ?? 1) - floor) * 100 + "%",
+                    }}
+                  />
+                )}
+                {sweet !== null && (
+                  <i
+                    className="is-robust"
+                    style={{
+                      left: sweet * 100 + "%",
+                      width: (1 - sweet) * 100 + "%",
+                    }}
+                  />
+                )}
+                <b style={{ left: spot.plannedDegree * 100 + "%" }} />
+              </span>
+              <span role="cell">
+                {spot.floor === null
+                  ? `极限也只到 ${percent(spot.limitAvailability)}`
+                  : floor === 0
+                    ? "不改也达标"
+                    : text(spot, spot.floor)}
+              </span>
+              <span role="cell" className="is-strong">
+                {spot.sweet === null
+                  ? "够不着"
+                  : sweet === 0
+                    ? "不改也稳健"
+                    : text(spot, spot.sweet)}
+              </span>
+              <span role="cell">{text(spot, spot.planned)}</span>
+              <span role="cell">
+                <Status tone={verdict.tone}>{verdict.text}</Status>
+              </span>
+              <span role="cell" className="is-num">
+                {points(spot.marginal)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="rw-hint">
+        每一行把这项措施的主要参数从“不改”推到理想极限，其余措施保持计划值：系统刚好达到目标的位置是达标线，达到稳健目标的位置是甜点，黑色竖线是计划。计划落在红色段是欠设计；落在黄色段说明达标但经不起波动；落在绿色段的起点附近就是甜点，再往右是余量，可以按成本决定是否放宽。“够不着”表示单靠这一个参数做到极限也到不了稳健目标，要靠补措施。稳健余量取自独立验证：要让规定比例的周都达标，均值需要高出目标多少（均值减去相应分位数）；没有验证结果时暂取
+        1 个百分点，可在右上角改。“再加码 10%”是在计划的基础上再往极限走 10%
+        的改进程度能多拿多少，用来比较往哪个参数上加码最值。
       </p>
     </section>
   );

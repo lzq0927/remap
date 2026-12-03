@@ -16,6 +16,8 @@ import {
   readParam,
   recoveryLevelNames,
   recoveryRoute,
+  shapleyInteractions,
+  sweetRoute,
   type Analysis,
   type CoreModel,
   type Measure,
@@ -2293,6 +2295,152 @@ export function buildBrief(
           size: 10.5,
           align: ["center", "left", "left", "left", "left", "right", "left"],
         },
+      ],
+    );
+  }
+
+  // ---------- 设计甜点 ----------
+  if (enabled.length) {
+    const margin = verification?.design.robustMargin ?? 0.01,
+      route = sweetRoute(model, margin),
+      kinds = {
+        add: "启用",
+        release: "纳入设计",
+        tighten: "加码",
+        remove: "去掉",
+        relax: "放宽",
+      } as const,
+      count = (kind: keyof typeof kinds) =>
+        route.moves.filter((m) => m.kind === kind).length,
+      summary = [
+        count("add") && `启用 ${count("add")} 项`,
+        count("release") && `把 ${count("release")} 项暂不优化的措施纳入设计`,
+        count("tighten") && `加码 ${count("tighten")} 个参数`,
+        count("remove") && `去掉 ${count("remove")} 项`,
+        count("relax") && `放宽 ${count("relax")} 个参数`,
+      ]
+        .filter(Boolean)
+        .join("、"),
+      limit = route.moves.length > 10 ? 9 : 10,
+      shown = route.moves.slice(0, limit),
+      valueText = (move: (typeof route.moves)[number], value: number) =>
+        effectText({ param: move.param!, op: move.op!, value }, value);
+    let running = route.from;
+    const rows: Cell[][] = shown.map((move, index) => {
+      running += move.gain;
+      return [
+        String(index + 1),
+        {
+          text: kinds[move.kind],
+          bold: true,
+          color:
+            move.kind === "tighten"
+              ? C.accent
+              : move.kind === "remove" || move.kind === "relax"
+                ? C.warn
+                : C.green,
+        },
+        { text: move.name, bold: true },
+        move.param ? fieldName(move.param) : "—",
+        move.param && move.from !== undefined
+          ? fromTo(valueText(move, move.from), valueText(move, move.to!))
+          : move.kind === "remove"
+            ? "不做"
+            : move.kind === "release"
+              ? "解除“暂不优化”，按计划值启用"
+              : "按计划值启用",
+        points(move.gain),
+        percent(running),
+      ];
+    });
+    if (route.moves.length > limit)
+      rows.push([
+        "…",
+        "",
+        `其余 ${route.moves.length - limit} 步`,
+        "",
+        "",
+        points(route.availability - running),
+        percent(route.availability),
+      ]);
+    const pairs = shapleyInteractions(model).pairs,
+      overlap = pairs.find((p) => p.value < -0.002),
+      synergy = pairs.find((p) => p.value > 0.002),
+      interact = [
+        overlap &&
+          `重叠最大的是“${nameOf(overlap.a)}”和“${nameOf(overlap.b)}”（${points(overlap.value)}），两项省的是同一段损失`,
+        synergy &&
+          `互补最强的是“${nameOf(synergy.a)}”和“${nameOf(synergy.b)}”（${points(synergy.value)}）`,
+      ]
+        .filter(Boolean)
+        .join("；");
+    add(
+      route.direction === "up"
+        ? route.reached
+          ? `设计甜点：${summary}，可从 ${percent(route.from, 1)} 提到 ${percent(route.availability, 1)}，达到稳健目标`
+          : `设计甜点：措施库做足并加码也只到 ${percent(route.availability, 1)}，离稳健目标还差 ${((route.robust - route.availability) * 100).toFixed(2)} pp`
+        : route.direction === "down"
+          ? route.moves.length
+            ? `设计甜点：方案比稳健目标高 ${((route.from - route.robust) * 100).toFixed(2)} pp，可以${summary}`
+            : `设计甜点：方案比稳健目标高 ${((route.from - route.robust) * 100).toFixed(2)} pp，余量不大，不需要调整`
+          : `设计甜点：方案正好落在稳健目标 ${percent(route.robust, 1)} 上`,
+      `稳健目标 = 目标 ${percent(target)} + 余量 ${points(margin).replace("+", "")}（${verification?.design.robustMargin !== undefined ? "取自独立仿真的窗口波动" : "未运行验证，暂取 1 pp"}）：均值只是刚好达标时，会有相当一部分周不达标。` +
+        (route.direction === "up"
+          ? "每一步选提升最大的动作，走到稳健目标就停；参数最多在计划值的基础上再走完剩余改进空间的一半。"
+          : route.direction === "down"
+            ? "先去掉证据最弱的措施，再放宽损失最小的参数，余量用完为止。"
+            : ""),
+      [
+        ...(rows.length
+          ? [
+              {
+                t: "table" as const,
+                x: LEFT,
+                y: TOP,
+                w: WIDTH,
+                colW: [0.5, 1.0, 3.3, 1.75, 3.3, 1.15, 1.13],
+                head: [
+                  "#",
+                  "动作",
+                  "措施",
+                  "参数",
+                  "取值",
+                  "可用度变化",
+                  "累计",
+                ],
+                rows,
+                size: 10.5,
+                align: [
+                  "center",
+                  "left",
+                  "left",
+                  "left",
+                  "left",
+                  "right",
+                  "right",
+                ] as Align[],
+              },
+            ]
+          : []),
+        ...bullets(
+          LEFT,
+          rows.length ? TOP + 0.33 * (rows.length + 1) + 0.2 : TOP + 0.2,
+          WIDTH,
+          [
+            ...(interact
+              ? [{ head: "措施之间的相互作用：", text: interact + "。" }]
+              : []),
+            {
+              head: "怎么用这条路线：",
+              text:
+                route.direction === "up"
+                  ? "加码后的取值超出了原计划，立项前要确认技术上做得到；各参数“再走 10%”被当作同样的一步，没有计入实现成本，这是一条可行路线，不是唯一解。"
+                  : "去掉和放宽省下的是投入；可以按实际成本换成别的组合，只要仍不低于稳健目标。",
+            },
+          ],
+          11.5,
+          0.1,
+        ).prims,
       ],
     );
   }

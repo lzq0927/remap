@@ -3175,3 +3175,262 @@ h2.rw-direction {
   margin: 2px 0 0;
   padding: 0;
 }
+
+/* ---------- 第 3 步：贡献与相互作用 ---------- */
+.rw-key.is-overlap {
+  background: var(--rw-series-2);
+}
+.rw-key.is-synergy {
+  background: var(--rw-series-3);
+}
+.rw-groupbars,
+.rw-pairs {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+.rw-groupbars li {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(80px, 1.4fr) 84px;
+  align-items: center;
+  gap: 10px;
+}
+.rw-groupbars small {
+  color: var(--rw-ink-3);
+}
+.rw-groupbar {
+  height: 12px;
+  border-radius: 3px;
+  background: var(--rw-subtle);
+}
+.rw-groupbar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+.rw-groupbar i.is-mtbf {
+  background: var(--rw-series-1);
+}
+.rw-groupbar i.is-mttr {
+  background: var(--rw-series-2);
+}
+.rw-groupbars em,
+.rw-pairs em {
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.rw-pairs li {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.6fr) minmax(90px, 1fr) 84px;
+  align-items: center;
+  gap: 10px;
+  outline: none;
+}
+.rw-pair-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rw-pairbar {
+  position: relative;
+  height: 12px;
+  border-left: 0;
+  background: linear-gradient(
+    to right,
+    var(--rw-subtle) calc(50% - 0.5px),
+    var(--rw-line-strong) calc(50% - 0.5px),
+    var(--rw-line-strong) calc(50% + 0.5px),
+    var(--rw-subtle) calc(50% + 0.5px)
+  );
+}
+.rw-pairbar i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+.rw-pairbar i.is-overlap {
+  border-radius: 3px 0 0 3px;
+  background: var(--rw-series-2);
+}
+.rw-pairbar i.is-synergy {
+  border-radius: 0 3px 3px 0;
+  background: var(--rw-series-3);
+}
+
+/* ---------- 第 3 步：设计甜点 ---------- */
+.rw-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--rw-ink-2);
+  font-size: 13px;
+}
+.rw-inline-field > span {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+}
+.rw-inline-field small {
+  color: var(--rw-ink-3);
+  font-size: 11.5px;
+}
+.rw-sweet {
+  display: grid;
+  margin-top: 4px;
+}
+.rw-sweet-row {
+  display: grid;
+  grid-template-columns:
+    minmax(150px, 1.25fr) minmax(170px, 1.7fr) minmax(90px, 0.9fr)
+    minmax(90px, 0.9fr) minmax(80px, 0.8fr) minmax(120px, 1fr) 84px;
+  align-items: center;
+  column-gap: 14px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rw-line);
+  font-size: 13px;
+}
+.rw-sweet-row:last-child {
+  border-bottom: 0;
+}
+.rw-sweet-row.is-head {
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--rw-line-strong);
+  color: var(--rw-ink-3);
+  font-size: 12px;
+}
+.rw-sweet-row.is-head small {
+  font-size: 11.5px;
+}
+.rw-sweet-row .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rw-sweet-row .is-strong {
+  color: var(--rw-ink);
+  font-weight: 600;
+}
+.rw-sweet-track {
+  position: relative;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--rw-subtle);
+}
+.rw-sweet-track i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+.rw-sweet-track i.is-short {
+  background: #f3c1bb;
+}
+.rw-sweet-track i.is-thin {
+  background: #f6dd9a;
+}
+.rw-sweet-track i.is-robust {
+  background: #a9dcc0;
+}
+.rw-sweet-track b {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 1px;
+  background: var(--rw-ink);
+}
+@media (max-width: 1000px) {
+  .rw-sweet-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 4px;
+  }
+  .rw-sweet-row.is-head {
+    display: none;
+  }
+  .rw-sweet-track {
+    grid-column: 1 / -1;
+  }
+}
+
+.rw-grid.is-half.rw-interact {
+  align-items: start;
+  margin-bottom: 14px;
+}
+
+/* ---------- 第 3 步：甜点路线、措施定位 ---------- */
+.rw-route {
+  margin: 4px 0 16px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--rw-line);
+  border-radius: 8px;
+  background: var(--rw-subtle);
+}
+.rw-route-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.rw-route-head .rw-subhead {
+  margin-top: 0;
+}
+.rw-route select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--rw-line-strong);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--rw-ink);
+  font: inherit;
+  font-size: 13px;
+}
+.rw-route .rw-table-wrap {
+  background: #fff;
+  border-radius: 6px;
+}
+.rw-route-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+}
+.rw-route-foot .rw-button {
+  flex: none;
+}
+.rw-route-foot .rw-hint {
+  margin: 0;
+}
+.rw-move {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--rw-subtle);
+  color: var(--rw-ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.rw-move.is-add,
+.rw-move.is-release {
+  background: #e3f1ea;
+  color: #1c6b46;
+}
+.rw-move.is-tighten {
+  background: #e6eefb;
+  color: #224f9c;
+}
+.rw-move.is-remove,
+.rw-move.is-relax {
+  background: #fbefd9;
+  color: #8a5a0b;
+}
+.rw-role-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--rw-ink-3);
+  font-size: 11.5px;
+}

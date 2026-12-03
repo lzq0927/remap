@@ -72,6 +72,11 @@ export interface SimulationSummary {
   max: number;
   /** 达到目标的窗口比例。 */
   passRatio: number;
+  /**
+   * 稳健余量：要让规定比例的窗口都达到目标，均值需要高出目标多少（均值 − 相应分位数）。
+   * 早期保存的验证结果没有这一项。
+   */
+  robustMargin?: number;
   events: number;
   mtbfHours: number;
   mttrHours: number;
@@ -222,6 +227,7 @@ export function simulate(
     min,
     max,
     passRatio: samples.reduce((n, v) => n + (v >= target ? 1 : 0), 0) / trials,
+    robustMargin: Math.max(0, mean - quantile(1 - model.scenario.passRatio)),
     events: events / trials,
     mtbfHours: events > 0 ? uptimeTotal / events : Infinity,
     mttrHours: events > 0 ? lossTotal / events : 0,

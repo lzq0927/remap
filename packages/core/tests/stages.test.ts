@@ -106,18 +106,20 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
     ).toBeCloseTo(1.8, 12);
   });
 
-  it("默认场景：进程重调度的平衡点随回滚变快而升高，弹性恢复被识别为结构性负收益", () => {
+  it("默认场景：失败不耗时，进程重调度只要能成功就不亏；弹性恢复被识别为结构性负收益", () => {
     const model = defaultCoreModel(),
       baseline = systemStageValues(model, applyMeasures(model, new Set())),
       design = systemStageValues(model),
       level = (list: typeof design, id: string) =>
         list.find((v) => v.level === id)!;
-    // 现状：成功率 30% 高于平衡点 23%，略有正收益
-    expect(level(baseline, "process").breakevenSuccess).toBeCloseTo(0.23, 2);
+    // 失败不消耗时间：任何成功率都不亏，平衡点落在耗时上
+    expect(level(baseline, "process").breakevenSuccess).toBe(0);
     expect(level(baseline, "process").value).toBeGreaterThan(0);
-    // 回滚优化之后平衡点升到 49%，30% 成了负收益
-    expect(level(design, "process").breakevenSuccess).toBeCloseTo(0.49, 2);
-    expect(level(design, "process").value).toBeLessThan(0);
+    expect(level(baseline, "process").breakevenTimeFactor).toBeCloseTo(4.32, 1);
+    // 回滚优化之后成功所避免的时间变少：能容忍的耗时从现在的 4.3 倍降到 2.0 倍
+    expect(level(design, "process").breakevenSuccess).toBe(0);
+    expect(level(design, "process").value).toBeGreaterThan(0);
+    expect(level(design, "process").breakevenTimeFactor).toBeCloseTo(2.02, 1);
     expect(level(design, "process").structural).toBe(false);
     // 弹性恢复成功后仍要回滚：做到 100% 也不划算
     expect(level(design, "elastic")).toMatchObject({
