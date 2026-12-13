@@ -9,6 +9,7 @@
     "api": "node scripts/launch.mjs api",
     "mcp": "tsx apps/mcp/src/stdio.ts",
     "build": "vite build --config apps/web/vite.config.ts && node scripts/build-mcp.mjs",
+    "build:static": "node scripts/build-static.mjs",
     "preview": "vite preview --config apps/web/vite.config.ts --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

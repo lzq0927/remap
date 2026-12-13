@@ -43,7 +43,7 @@ import {
   newId,
   targetText,
 } from "./helpers";
-import { duration, hours, points, saveFile } from "./format";
+import { confirmAction, duration, hours, points, saveFile } from "./format";
 import { Dialog, DurationField, NumberField, TextField, Toggle } from "./ui";
 
 type Tab = "modes" | "measures" | "modules";
@@ -113,7 +113,7 @@ export default function Library({
           <button
             className="rw-button"
             onClick={() =>
-              saveFile(
+              void saveFile(
                 title + "-基础库.json",
                 JSON.stringify(
                   {
@@ -126,7 +126,7 @@ export default function Library({
                   2,
                 ),
                 "application/json",
-              )
+              ).catch((e) => setError((e as Error).message))
             }
           >
             <Download size={15} aria-hidden />
@@ -368,7 +368,7 @@ function ModeLibrary() {
                     disabled={model.modes.length <= 1}
                     onClick={() => {
                       if (
-                        window.confirm(
+                        confirmAction(
                           `删除故障模式“${mode.name}”？只作用于它的措施会一并删除。`,
                         )
                       )
@@ -624,7 +624,7 @@ function MeasureLibrary() {
                         aria-label={"删除措施 " + measure.name}
                         title="删除"
                         onClick={() => {
-                          if (window.confirm(`删除措施“${measure.name}”？`))
+                          if (confirmAction(`删除措施“${measure.name}”？`))
                             update((d) => {
                               d.measures = d.measures.filter(
                                 (m) => m.id !== measure.id,
@@ -897,7 +897,7 @@ function ModuleLibrary() {
                         disabled={model.modules.length <= 1}
                         onClick={() => {
                           if (
-                            window.confirm(
+                            confirmAction(
                               `删除模块“${module.name}”及其故障模式？引用它们的措施会同步清理。`,
                             )
                           )

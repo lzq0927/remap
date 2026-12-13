@@ -15,7 +15,15 @@ import { useWorkbench } from "./Workbench";
 import ArchitectureDiagram from "./ArchitectureDiagram";
 import RecoveryChain, { ComputationTrace, LadderEditor } from "./RecoveryChain";
 import { blankMode, blankModule, dropModes, dropModule } from "./helpers";
-import { duration, fit, frequency, hours, percent, times } from "./format";
+import {
+  confirmAction,
+  duration,
+  fit,
+  frequency,
+  hours,
+  percent,
+  times,
+} from "./format";
 import {
   Disclosure,
   Drawer,
@@ -672,7 +680,7 @@ export default function StepAssess() {
               disabled={model.modules.length <= 1}
               onClick={() => {
                 if (
-                  !window.confirm(
+                  !confirmAction(
                     `删除模块“${selectedModule.name}”及其故障模式？引用它们的措施会同步清理。`,
                   )
                 )

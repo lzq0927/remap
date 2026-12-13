@@ -10,7 +10,7 @@ import {
   Search,
   Upload,
 } from "lucide-react";
-import { api } from "../api";
+import { api, isStatic } from "../api";
 
 export type Task = {
   id: string;
@@ -116,15 +116,17 @@ export default function Home({ onOpen }: { onOpen: (task: Task) => void }) {
             <Plus size={16} aria-hidden />
             新建任务
           </button>
-          <button
-            type="button"
-            className="rw-button"
-            disabled={busy}
-            onClick={() => fileInput.current?.click()}
-          >
-            <Upload size={16} aria-hidden />
-            导入任务包
-          </button>
+          {!isStatic && (
+            <button
+              type="button"
+              className="rw-button"
+              disabled={busy}
+              onClick={() => fileInput.current?.click()}
+            >
+              <Upload size={16} aria-hidden />
+              导入任务包
+            </button>
+          )}
           <input
             ref={fileInput}
             hidden
@@ -145,6 +147,12 @@ export default function Home({ onOpen }: { onOpen: (task: Task) => void }) {
             }}
           />
         </form>
+        {isStatic && (
+          <p className="rw-alert is-info">
+            这是在线演示版：任务和参数只保存在你自己的浏览器里，别人打开同一个链接看到的是各自的数据；需要多人共用或与
+            Agent 联动时请部署完整版。
+          </p>
+        )}
         {error && (
           <p className="rw-alert is-bad" role="alert">
             {error}
@@ -282,15 +290,17 @@ export default function Home({ onOpen }: { onOpen: (task: Task) => void }) {
                         >
                           <Copy size={15} />
                         </button>
-                        <a
-                          className="rw-icon-button"
-                          title="导出任务包"
-                          aria-label={"导出 " + task.name}
-                          href={"/api" + prefix + "/export"}
-                          download
-                        >
-                          <Download size={15} />
-                        </a>
+                        {!isStatic && (
+                          <a
+                            className="rw-icon-button"
+                            title="导出任务包"
+                            aria-label={"导出 " + task.name}
+                            href={"/api" + prefix + "/export"}
+                            download
+                          >
+                            <Download size={15} />
+                          </a>
+                        )}
                         <button
                           className="rw-icon-button"
                           title="归档"

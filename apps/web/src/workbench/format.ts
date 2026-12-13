@@ -70,14 +70,75 @@ function trim(value: number, digits: number) {
   return String(Number(value.toFixed(digits)));
 }
 
-/** 把内容保存为本地文件。链接需先挂到页面上，文件名才会生效。 */
-export function saveFile(name: string, content: string, type: string) {
-  const url = URL.createObjectURL(new Blob([content], { type })),
+/**
+ * 把内容保存为本地文件。链接需先挂到页面上，文件名才会生效。
+ * 页面托管在不允许直接下载的宿主里（提供 window.claude 的页面）时，改走宿主的保存能力；
+ * 宿主不提供时抛出说明，由调用方显示。
+ */
+export async function saveFile(
+  name: string,
+  content: string | Blob,
+  type: string,
+) {
+  const filename = name.replace(/[\\/:*?"<>|]/g, "_"),
+    blob = content instanceof Blob ? content : new Blob([content], { type }),
+    host = (
+      window as unknown as {
+        claude?: { use?: (name: string) => Promise<unknown> };
+      }
+    ).claude;
+  if (host?.use) {
+    const downloads = (await Promise.race([
+      host.use("downloads"),
+      new Promise((resolve) => window.setTimeout(() => resolve(null), 8000)),
+    ])) as {
+      save: (request: { filename: string; data: Blob }) => Promise<unknown>;
+    } | null;
+    if (!downloads)
+      throw new Error(
+        "这个在线页面不能直接保存文件；需要导出时请使用本地部署的 ReMAP。",
+      );
+    try {
+      await downloads.save({ filename, data: blob });
+    } catch (e) {
+      // 查看者自己取消不算错误
+      if ((e as { code?: string }).code === "declined") return;
+      throw new Error(
+        "文件没有保存成功：" + ((e as Error).message || "宿主拒绝了这次保存"),
+      );
+    }
+    return;
+  }
+  const url = URL.createObjectURL(blob),
     link = document.createElement("a");
   link.href = url;
-  link.download = name.replace(/[\\/:*?"<>|]/g, "_");
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** 确认对话框。部分宿主不允许弹出对话框：拿不到答复时按“确认”处理，数据仍可通过“恢复默认场景”找回。 */
+export function confirmAction(message: string) {
+  if ((window as unknown as { claude?: unknown }).claude) return true;
+  return window.confirm(message);
+}
+
+/** 会话存储：宿主禁用存储时读不到、写不进，都不应影响页面。 */
+export const session = {
+  get(key: string) {
+    try {
+      return sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key: string, value: string) {
+    try {
+      sessionStorage.setItem(key, value);
+    } catch {
+      // 忽略
+    }
+  },
+};

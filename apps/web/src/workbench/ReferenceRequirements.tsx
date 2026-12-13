@@ -6,7 +6,7 @@ import {
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import { NumberField, Disclosure } from "./ui";
-import { duration, percent } from "./format";
+import { confirmAction, duration, percent } from "./format";
 
 export default function ReferenceRequirements() {
   const { model, analysis, update } = useWorkbench(),
@@ -21,7 +21,7 @@ export default function ReferenceRequirements() {
             className="rw-button"
             onClick={() => {
               if (
-                window.confirm(
+                confirmAction(
                   "载入后会用 2026-11-19 的约束研究场景替换当前任务的全部参数（故障模式、措施和目标）。继续？",
                 )
               )

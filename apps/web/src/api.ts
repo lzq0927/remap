@@ -1,6 +1,11 @@
 import { createContext, useContext } from "react";
 
+/** 静态版：不带后端构建（VITE_STATIC=1），任务和保存都在浏览器里完成。 */
+export const isStatic = import.meta.env.VITE_STATIC === "1";
+
 export async function api(path: string, body?: any, method?: string) {
+  if (isStatic)
+    return (await import("./static-api")).staticApi(path, body, method);
   const r = await fetch("/api" + path, {
     method: method ?? (body !== undefined ? "POST" : "GET"),
     headers: { "Content-Type": "application/json" },

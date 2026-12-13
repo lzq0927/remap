@@ -20,7 +20,7 @@ import {
   Target,
   Wrench,
 } from "lucide-react";
-import { api } from "../api";
+import { api, isStatic } from "../api";
 import {
   allocationMethodInfo,
   analyze,
@@ -31,7 +31,7 @@ import {
   type VerificationResult,
 } from "../../../../packages/core/src/index";
 import type { Task } from "./Home";
-import { percent, points, saveFile } from "./format";
+import { confirmAction, session, percent, points, saveFile } from "./format";
 import { NumberField, Status, type Tone } from "./ui";
 import StepAllocate from "./StepAllocate";
 import StepAssess from "./StepAssess";
@@ -98,7 +98,7 @@ export default function Workbench({
     [exporting, setExporting] = useState(false),
     [library, setLibrary] = useState(false),
     [step, setStep] = useState(() => {
-      const saved = Number(sessionStorage.getItem("remap.step." + task.id));
+      const saved = Number(session.get("remap.step." + task.id));
       return Number.isInteger(saved) && saved >= 0 && saved < 4 ? saved : 0;
     });
   const latest = useRef<CoreModel | null>(null),
@@ -154,7 +154,7 @@ export default function Workbench({
       const bounded = Math.max(0, Math.min(3, next));
       setLibrary(false);
       setStep(bounded);
-      sessionStorage.setItem("remap.step." + task.id, String(bounded));
+      session.set("remap.step." + task.id, String(bounded));
       window.scrollTo({ top: 0 });
     },
     [task.id],
@@ -292,12 +292,12 @@ export default function Workbench({
           <button
             className="rw-button"
             onClick={() =>
-              downloadReport(
+              void downloadReport(
                 task.name,
                 model,
                 analysis,
                 stale ? null : verification,
-              )
+              ).catch((e) => setError((e as Error).message))
             }
           >
             <FileDown size={16} aria-hidden />
@@ -316,6 +316,8 @@ export default function Workbench({
                   analysis,
                   stale ? null : verification,
                 );
+              } catch (e) {
+                setError((e as Error).message);
               } finally {
                 setExporting(false);
               }
@@ -342,11 +344,11 @@ export default function Workbench({
                 <button
                   role="menuitem"
                   onClick={() => {
-                    saveFile(
+                    void saveFile(
                       task.name + "-模型.json",
                       JSON.stringify(model, null, 2),
                       "application/json",
-                    );
+                    ).catch((e) => setError((e as Error).message));
                   }}
                 >
                   导出模型参数（JSON）
@@ -355,7 +357,7 @@ export default function Workbench({
                   role="menuitem"
                   onClick={() => {
                     if (
-                      window.confirm(
+                      confirmAction(
                         "恢复默认场景会覆盖当前任务的全部参数，验证记录保留。确定继续？",
                       )
                     )
@@ -370,21 +372,23 @@ export default function Workbench({
                 >
                   恢复默认场景
                 </button>
-                <button
-                  role="menuitem"
-                  onClick={() =>
-                    void flush().then(() =>
-                      location.assign(
-                        location.pathname +
-                          "?task=" +
-                          encodeURIComponent(task.id) +
-                          "&ui=classic",
-                      ),
-                    )
-                  }
-                >
-                  打开专家模式（经典工作台）
-                </button>
+                {!isStatic && (
+                  <button
+                    role="menuitem"
+                    onClick={() =>
+                      void flush().then(() =>
+                        location.assign(
+                          location.pathname +
+                            "?task=" +
+                            encodeURIComponent(task.id) +
+                            "&ui=classic",
+                        ),
+                      )
+                    }
+                  >
+                    打开专家模式（经典工作台）
+                  </button>
+                )}
               </div>
             )}
           </div>

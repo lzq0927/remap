@@ -59,7 +59,7 @@ import {
   targetText,
   writeBase,
 } from "./helpers";
-import { duration, hours, percent, points } from "./format";
+import { confirmAction, duration, hours, percent, points } from "./format";
 import {
   Disclosure,
   DurationField,
@@ -2522,7 +2522,7 @@ function MeasureCard({
             <button
               className="rw-button is-danger"
               onClick={() => {
-                if (window.confirm(`删除措施“${measure.name}”？`))
+                if (confirmAction(`删除措施“${measure.name}”？`))
                   update((d) => {
                     d.measures = d.measures.filter((m) => m.id !== measure.id);
                   });

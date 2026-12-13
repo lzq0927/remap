@@ -1,12 +1,17 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { isStatic } from "./api";
 
 /**
  * 默认进入四步工作台；经典工作台（专家模式）按需加载，样式互不影响。
  * 入口由地址栏 ?ui=classic 选择，自动化回归用 localStorage 的 remap.ui 固定。
  */
-const requested = new URLSearchParams(location.search).get("ui");
+const requested = isStatic
+  ? null
+  : new URLSearchParams(location.search).get("ui");
+// 静态版只有四步工作台：经典工作台依赖后端，不打进静态包
 const classic =
+  !isStatic &&
   (requested ?? localStorage.getItem("remap.ui") ?? "workbench") === "classic";
 const root = createRoot(document.getElementById("root")!);
 
@@ -39,7 +44,7 @@ function ReturnToWorkbench() {
   );
 }
 
-if (classic)
+if (!isStatic && classic)
   void Promise.all([
     import("./App"),
     import("./style.css"),

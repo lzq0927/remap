@@ -435,7 +435,7 @@ export function downloadReport(
   analysis: Analysis,
   verification: VerificationResult | null,
 ) {
-  saveFile(
+  return saveFile(
     title + "-可用度设计报告.html",
     buildReport(title, model, analysis, verification),
     "text/html;charset=utf-8",
@@ -451,10 +451,9 @@ export async function downloadDeck(
 ) {
   const { briefPptx } = await import("./brief-pptx"),
     pptx = await briefPptx(buildBrief(title, model, analysis, verification));
-  await pptx.writeFile({
-    fileName: (title + "-可用度提升方案汇报.pptx").replace(
-      /[\\/:*?"<>|]/g,
-      "_",
-    ),
-  });
+  await saveFile(
+    title + "-可用度提升方案汇报.pptx",
+    (await pptx.write({ outputType: "blob" })) as Blob,
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  );
 }
