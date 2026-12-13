@@ -301,7 +301,7 @@ function LeverSection({ onSelect }: { onSelect: (id: string) => void }) {
 
 export default function StepAssess() {
   const { model, analysis, update } = useWorkbench(),
-    { baseline, design, allocation, baselineGaps } = analysis,
+    { baseline, allocation, baselineGaps } = analysis,
     [selected, setSelected] = useState<string>(),
     tooltip = useTooltip(),
     potential = useMemo(() => layerPotential(model), [model]);
@@ -365,7 +365,7 @@ export default function StepAssess() {
       </section>
 
       <ArchitectureDiagram
-        views={["baseline", "design"]}
+        views={["baseline"]}
         title="系统架构图"
         hint="按超节点的硬件拓扑绘制，可用度与目标、每周损失和故障频次标在对应硬件上；底色浅蓝表示损失少，损失越多越红。悬停可看每卡 FIT、损失预算等明细，点击硬件可查看并修改它的故障模式和恢复链。"
         onSelect={setSelected}
@@ -444,7 +444,6 @@ export default function StepAssess() {
             <tbody>
               {byGap.map((module) => {
                 const gap = gapOf(module.id),
-                  after = design.modules.find((m) => m.id === module.id)!,
                   modeIds = new Set(module.modes.map((m) => m.id)),
                   related = model.measures.filter((m) =>
                     m.modeIds.some((id) => modeIds.has(id)),
@@ -497,8 +496,6 @@ export default function StepAssess() {
                             <span>{module.name} 每周损失</span>
                             <strong>{hours(budget.lossHoursPerWeek)}</strong>
                             <span>每周损失预算</span>
-                            <strong>{hours(after.lossHoursPerWeek)}</strong>
-                            <span>当前设计下的每周损失</span>
                             <strong>{percent(module.share, 1)}</strong>
                             <span>占全部故障损失</span>
                           </>,
@@ -622,9 +619,9 @@ export default function StepAssess() {
                 <strong>单次等效损失。</strong>
                 故障先被检出（概率
                 c），或漏检后被兜底手段发现；然后沿恢复链从小到大走——就地恢复、进程重调度、弹性恢复、CKPT
-                回滚、人工。进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功后再走
-                CKPT 回滚，失败转人工；CKPT
-                回滚失败也转人工。每一级不论成败都要花掉它的时间。各环节的“概率
+                回滚、人工。进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，失败才走
+                CKPT 回滚；CKPT
+                回滚失败转人工。每一级成功才花掉它的耗时，失败白费多少时间单独填（默认不耗时）。各环节的“概率
                 × 时间”相加：
               </p>
               <Formula>

@@ -97,11 +97,18 @@ export function buildReport(
     ? "以下数值仅作旧参数审计，不作为目标达成证据。"
     : recommendation.kind === "met"
       ? "当前设计已达标。"
-      : recommendation.kind === "add"
-        ? `建议再启用：${recommendation.add
-            .map((id) => model.measures.find((m) => m.id === id)?.name ?? id)
-            .join("、")}，可达到 ${percent(recommendation.availability)}。`
-        : `当前搜索到的组合为 ${percent(recommendation.ceiling)}，尚未满足全部目标；仅按系统均值估算还需把全部故障率或单次损失再降低 ${percent(recommendation.furtherReduction, 0)}。`;
+      : recommendation.kind === "tune"
+        ? `不用再加机制，建议调整参数：${recommendation.tune
+            .map(
+              (move) =>
+                `${move.name} ${effectText({ param: move.param!, op: move.op!, value: move.from! })} → ${effectText({ param: move.param!, op: move.op!, value: move.to! })}`,
+            )
+            .join("；")}，可达到 ${percent(recommendation.availability)}。`
+        : recommendation.kind === "add"
+          ? `建议再启用：${recommendation.add
+              .map((id) => model.measures.find((m) => m.id === id)?.name ?? id)
+              .join("、")}，可达到 ${percent(recommendation.availability)}。`
+          : `当前搜索到的组合为 ${percent(recommendation.ceiling)}，尚未满足全部目标；仅按系统均值估算还需把全部故障率或单次损失再降低 ${percent(recommendation.furtherReduction, 0)}。`;
 
   const scaleParagraph = `<p><strong>系统目标随规模变化。</strong>规模越大故障越多，在器件与机制水平不变时 A(N) = 1 / (1 + k·N)，其中 k 是每万卡的损失负荷。给定的目标点：${escape(
     curve

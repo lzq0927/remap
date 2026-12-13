@@ -106,27 +106,32 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
     ).toBeCloseTo(1.8, 12);
   });
 
-  it("默认场景：失败不耗时，进程重调度只要能成功就不亏；弹性恢复被识别为结构性负收益", () => {
+  it("默认场景：现状里进程重调度不亏；有了成功即恢复的弹性恢复之后，240 秒的进程重调度反而多花时间", () => {
     const model = defaultCoreModel(),
       baseline = systemStageValues(model, applyMeasures(model, new Set())),
       design = systemStageValues(model),
       level = (list: typeof design, id: string) =>
         list.find((v) => v.level === id)!;
-    // 失败不消耗时间：任何成功率都不亏，平衡点落在耗时上
+    // 现状：失败不消耗时间，任何成功率都不亏，平衡点落在耗时上
     expect(level(baseline, "process").breakevenSuccess).toBe(0);
     expect(level(baseline, "process").value).toBeGreaterThan(0);
     expect(level(baseline, "process").breakevenTimeFactor).toBeCloseTo(4.32, 1);
-    // 回滚优化之后成功所避免的时间变少：能容忍的耗时从现在的 4.3 倍降到 2.0 倍
-    expect(level(design, "process").breakevenSuccess).toBe(0);
-    expect(level(design, "process").value).toBeGreaterThan(0);
-    expect(level(design, "process").breakevenTimeFactor).toBeCloseTo(2.02, 1);
+    // 设计后：弹性恢复 60 秒、99% 成功且成功即恢复，后面要花的时间只有约 63 秒；
+    // 进程重调度成功一次要 240 秒，比直接交给弹性恢复还慢，成功率做到 100% 也不划算
+    expect(level(design, "process").value).toBeLessThan(0);
+    expect(level(design, "process").value).toBeCloseTo(-0.0149, 3);
+    expect(level(design, "process").breakevenSuccess).toBeNull();
+    expect(level(design, "process").breakevenTimeFactor).toBeCloseTo(0.264, 2);
     expect(level(design, "process").structural).toBe(false);
-    // 弹性恢复成功后仍要回滚：做到 100% 也不划算
+    // 弹性恢复成功即恢复：不再是结构性负收益，是设计后最值钱的一级
     expect(level(design, "elastic")).toMatchObject({
-      breakevenSuccess: null,
-      breakevenTimeFactor: null,
-      structural: true,
+      breakevenSuccess: 0,
+      structural: false,
     });
+    expect(level(design, "elastic").value).toBeCloseTo(0.0611, 3);
+    expect(level(design, "elastic").value).toBeGreaterThan(
+      level(design, "restart").value,
+    );
     // 这一级的价值就是去掉它之后系统可用度的差
     const current = analyze(model).design.system.availability;
     for (const stage of design)

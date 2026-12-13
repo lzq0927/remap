@@ -1268,6 +1268,15 @@ p {
 .rw-advice strong {
   font-size: 15.5px;
 }
+.rw-tune-list {
+  margin: 6px 0 4px;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.rw-tune-list small {
+  color: var(--rw-ink-3);
+}
 .rw-advice p {
   margin-top: 2px;
   color: var(--rw-ink-2);

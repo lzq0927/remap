@@ -197,37 +197,47 @@ export default function Workbench({
         : verification.verdict === "warn"
           ? "warn"
           : "bad";
+  // 结论按步骤逐步揭示：第 1 步只看目标，第 2 步才出现现状，第 3 步起才出现设计后和验证结论。
+  // 基础库不属于某一步，按全部可见处理。
+  const showCurrent = library || step >= 1,
+    showDesign = library || step >= 2;
   const summaries: { text: string; tone: Tone }[] = [
     {
       text: `${allocationMethodInfo[model.allocation.method].name} · ${model.modules.length} 个模块`,
       tone: analysis.allocation.feasible ? "good" : "bad",
     },
-    {
-      text:
-        current >= target
-          ? `现状 ${percent(current)} · 已达标`
-          : `现状 ${percent(current)} · ${overBudget} 个模块超预算`,
-      tone: current >= target ? "good" : "bad",
-    },
-    {
-      text:
-        designed >= target
-          ? `${enabled} 项措施 · 设计达标`
-          : `${enabled} 项措施 · 还差 ${((target - designed) * 100).toFixed(2)} pp`,
-      tone: designed >= target ? "good" : "warn",
-    },
-    {
-      text: !verification
-        ? "尚未验证"
-        : stale
-          ? "参数已变，需重新验证"
-          : verification.verdict === "pass"
-            ? "验证通过"
-            : verification.verdict === "warn"
-              ? "通过，有待确认项"
-              : "未通过",
-      tone: verifyTone,
-    },
+    !showCurrent
+      ? { text: "待评估", tone: "idle" }
+      : {
+          text:
+            current >= target
+              ? `现状 ${percent(current)} · 已达标`
+              : `现状 ${percent(current)} · ${overBudget} 个模块超预算`,
+          tone: current >= target ? "good" : "bad",
+        },
+    !showDesign
+      ? { text: "待设计", tone: "idle" }
+      : {
+          text:
+            designed >= target
+              ? `${enabled} 项措施 · 设计达标`
+              : `${enabled} 项措施 · 还差 ${((target - designed) * 100).toFixed(2)} pp`,
+          tone: designed >= target ? "good" : "warn",
+        },
+    !showDesign
+      ? { text: "待验证", tone: "idle" }
+      : {
+          text: !verification
+            ? "尚未验证"
+            : stale
+              ? "参数已变，需重新验证"
+              : verification.verdict === "pass"
+                ? "验证通过"
+                : verification.verdict === "warn"
+                  ? "通过，有待确认项"
+                  : "未通过",
+          tone: verifyTone,
+        },
   ];
   const value: WorkbenchValue = {
     model,
@@ -241,7 +251,14 @@ export default function Workbench({
   };
   const StepView = [StepAllocate, StepAssess, StepDesign, StepVerify][step];
   // 轨道从现状与目标中较低者下方留出余量起算，便于看清三个位置。
-  const floor = Math.max(0, Math.min(current, designed, target) - 0.08),
+  const floor = Math.max(
+      0,
+      Math.min(
+        showCurrent ? current : target,
+        showDesign ? designed : target,
+        target,
+      ) - 0.08,
+    ),
     position = (v: number) =>
       Math.max(0, Math.min(100, ((v - floor) / (1 - floor)) * 100));
 
@@ -474,47 +491,72 @@ export default function Workbench({
             </label>
           </div>
           <div className="rw-kpis">
-            <div className="rw-kpi">
-              <span>现状</span>
-              <strong>{percent(current)}</strong>
-              <small className={current >= target ? "is-good" : "is-bad"}>
-                {current >= target
-                  ? "已达标"
-                  : "距目标 " + points(current - target)}
-              </small>
-            </div>
-            <ArrowRight size={18} className="rw-kpi-arrow" aria-hidden />
-            <div className="rw-kpi is-lead">
-              <span>设计后</span>
-              <strong>{percent(designed)}</strong>
-              <small className={designed >= target ? "is-good" : "is-bad"}>
-                {designed >= target
-                  ? "达标，余量 " + points(designed - target)
-                  : "距目标 " + points(designed - target)}
-              </small>
-            </div>
+            {!showCurrent && (
+              <div className="rw-kpi is-lead">
+                <span>目标</span>
+                <strong>{percent(target)}</strong>
+                <small>现状在第 2 步评估，设计后在第 3 步给出</small>
+              </div>
+            )}
+            {showCurrent && (
+              <div className={"rw-kpi" + (showDesign ? "" : " is-lead")}>
+                <span>现状</span>
+                <strong>{percent(current)}</strong>
+                <small className={current >= target ? "is-good" : "is-bad"}>
+                  {current >= target
+                    ? "已达标"
+                    : "距目标 " + points(current - target)}
+                </small>
+              </div>
+            )}
+            {showDesign && (
+              <>
+                <ArrowRight size={18} className="rw-kpi-arrow" aria-hidden />
+                <div className="rw-kpi is-lead">
+                  <span>设计后</span>
+                  <strong>{percent(designed)}</strong>
+                  <small className={designed >= target ? "is-good" : "is-bad"}>
+                    {designed >= target
+                      ? "达标，余量 " + points(designed - target)
+                      : "距目标 " + points(designed - target)}
+                  </small>
+                </div>
+              </>
+            )}
             <div
               className="rw-track"
               role="img"
-              aria-label={`现状 ${percent(current)}，设计后 ${percent(designed)}，目标 ${percent(target)}`}
+              aria-label={[
+                showCurrent && `现状 ${percent(current)}`,
+                showDesign && `设计后 ${percent(designed)}`,
+                `目标 ${percent(target)}`,
+              ]
+                .filter(Boolean)
+                .join("，")}
             >
               <div className="rw-track-bar">
-                <span
-                  className="rw-track-gain"
-                  style={{
-                    left: position(Math.min(current, designed)) + "%",
-                    width:
-                      Math.abs(position(designed) - position(current)) + "%",
-                  }}
-                />
-                <i
-                  className="is-current"
-                  style={{ left: position(current) + "%" }}
-                />
-                <i
-                  className="is-design"
-                  style={{ left: position(designed) + "%" }}
-                />
+                {showDesign && (
+                  <span
+                    className="rw-track-gain"
+                    style={{
+                      left: position(Math.min(current, designed)) + "%",
+                      width:
+                        Math.abs(position(designed) - position(current)) + "%",
+                    }}
+                  />
+                )}
+                {showCurrent && (
+                  <i
+                    className="is-current"
+                    style={{ left: position(current) + "%" }}
+                  />
+                )}
+                {showDesign && (
+                  <i
+                    className="is-design"
+                    style={{ left: position(designed) + "%" }}
+                  />
+                )}
                 <i
                   className="is-target"
                   style={{ left: position(target) + "%" }}

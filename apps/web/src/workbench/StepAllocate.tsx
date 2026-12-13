@@ -13,7 +13,6 @@ import {
   allocationMethods,
   consequenceRareLimit,
   consequenceThreshold,
-  createEvaluator,
   loadPerTenThousand,
   targetAtScale,
   targetFromCurve,
@@ -23,7 +22,7 @@ import {
 import { useWorkbench } from "./Workbench";
 import ArchitectureDiagram from "./ArchitectureDiagram";
 import ReferenceRequirements from "./ReferenceRequirements";
-import { LineChart, chartInk, chartNeutral, seriesColors } from "./Charts";
+import { LineChart, chartInk } from "./Charts";
 import { duration, frequency, hours, percent, scale } from "./format";
 import { Disclosure, Formula, NumberField, Status } from "./ui";
 
@@ -608,7 +607,6 @@ export default function StepAllocate() {
                 <thead>
                   <tr>
                     <th>模块</th>
-                    <th className="is-num">现状损失</th>
                     {comparison.map((c) => (
                       <th key={c.id} className="is-num">
                         {allocationMethodInfo[c.id as AllocationMethod].name}
@@ -620,7 +618,6 @@ export default function StepAllocate() {
                   {baseline.modules.map((module, index) => (
                     <tr key={module.id}>
                       <td>{module.name}</td>
-                      <td className="is-num">{hours(module.lossHours)}</td>
                       {comparison.map((c) => (
                         <td
                           key={c.id}
@@ -666,21 +663,9 @@ function ScaleTarget() {
       scales.add(Math.round(10000 * 10 ** ((i / 24) * 2)));
     for (const p of curve) scales.add(p.cards);
     scales.add(cards);
-    const list = [...scales].sort((a, b) => a - b),
-      enabled = new Set(
-        model.measures.filter((m) => m.enabled).map((m) => m.id),
-      );
+    const list = [...scales].sort((a, b) => a - b);
     return list.map((n) => {
-      const evaluate = createEvaluator({
-        ...model,
-        scenario: { ...model.scenario, cards: n },
-      });
-      return {
-        cards: n,
-        target: targetFromCurve(curve, n),
-        baseline: evaluate(new Set()),
-        design: evaluate(enabled),
-      };
+      return { cards: n, target: targetFromCurve(curve, n) };
     });
   }, [model]);
   const fromCurve = targetFromCurve(curve, cards);
@@ -828,7 +813,7 @@ function ScaleTarget() {
         </div>
         <div>
           <LineChart
-            label="规模与可用度：目标曲线、现状与设计后"
+            label="规模与可用度目标"
             xLabel="规模（卡，对数刻度）"
             yLabel="可用度"
             xLog
@@ -847,20 +832,11 @@ function ScaleTarget() {
                   .map((p) => ({ x: p.cards, y: p.target! })),
                 marks: curve.map((p) => ({ x: p.cards, y: p.target })),
               },
-              {
-                name: "现状",
-                color: chartNeutral,
-                points: chart.map((p) => ({ x: p.cards, y: p.baseline })),
-              },
-              {
-                name: "设计后",
-                color: seriesColors[0],
-                points: chart.map((p) => ({ x: p.cards, y: p.design })),
-              },
             ]}
           />
           <p className="rw-hint">
-            同一套故障率和恢复能力放到不同规模下的可用度。现状与设计后的曲线随规模下降，是因为故障次数随卡数增加；固定数量的部件（如机房供配电）不随规模变化。圆点是上表给定的目标。
+            目标随规模的变化：圆点是上表给定的目标，其余规模按对数插值。规模越大故障次数越多，同一个单卡可靠性水平对应的可用度越低。现状和设计后在各规模下的曲线到第
+            3 步“机制设计”里看。
           </p>
         </div>
       </div>

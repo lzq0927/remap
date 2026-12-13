@@ -33,6 +33,7 @@ import {
   solveEffect,
   sweetSpots,
   systemStageValues,
+  targetFromCurve,
   type DoseResponse,
   type Measure,
   type MeasureCategory,
@@ -50,7 +51,8 @@ import ArchitectureDiagram from "./ArchitectureDiagram";
 import MeasureDialog from "./MeasureDialog";
 import MeasureScaleCharts from "./MeasureScaleCharts";
 import FaultChainComparison from "./FaultChainComparison";
-import { LineChart, seriesColors } from "./Charts";
+import RecoveryChain, { ComputationTrace } from "./RecoveryChain";
+import { LineChart, chartInk, chartNeutral, seriesColors } from "./Charts";
 import {
   applyEffect,
   baseValue,
@@ -59,7 +61,14 @@ import {
   targetText,
   writeBase,
 } from "./helpers";
-import { confirmAction, duration, hours, percent, points } from "./format";
+import {
+  confirmAction,
+  duration,
+  hours,
+  percent,
+  points,
+  scale,
+} from "./format";
 import {
   Disclosure,
   DurationField,
@@ -162,6 +171,16 @@ export default function StepDesign() {
       for (const measure of d.measures)
         if (ids.includes(measure.id)) measure.enabled = true;
     });
+  // 采用“只调参数”的建议：把建议里的参数取值写回方案，不改启用状态
+  const adoptTune = () =>
+    update((d) => {
+      for (const move of recommendation.tune) {
+        const measure = d.measures.find((m) => m.id === move.id);
+        if (measure && move.effectIndex !== undefined && move.to !== undefined)
+          measure.effects[move.effectIndex].value = move.to;
+      }
+    });
+  const locked = model.measures.filter((m) => m.enabled && m.hold);
   const scaleMax = Math.max(
     ...baseline.modules.map((m) => m.lossHours),
     ...allocation.modules.map((m) => m.lossHours),
@@ -199,7 +218,7 @@ export default function StepDesign() {
           "rw-advice is-" +
           (recommendation.kind === "met"
             ? "good"
-            : recommendation.kind === "add"
+            : recommendation.kind === "add" || recommendation.kind === "tune"
               ? "info"
               : "warn")
         }
@@ -219,6 +238,41 @@ export default function StepDesign() {
               　下一步用独立仿真验证。
             </p>
           </div>
+        )}
+        {recommendation.kind === "tune" && (
+          <>
+            <div>
+              <strong>
+                当前设计 {percent(design.system.availability)}，距目标还差{" "}
+                {(
+                  Math.max(0, target - design.system.availability) * 100
+                ).toFixed(2)}{" "}
+                pp；不用再加机制，调整 {recommendation.tune.length}{" "}
+                个参数即可达到 {percent(recommendation.availability)}。
+              </strong>
+              <ul className="rw-tune-list" aria-label="建议调整的参数">
+                {recommendation.tune.map((move) => (
+                  <li key={move.id + move.effectIndex}>
+                    <b>{move.name}</b> ·{" "}
+                    {move.param &&
+                      measureParamNames[move.param].replace(" FIT", "")}
+                    ：{moveValueText(move, move.from!)} →{" "}
+                    <b>{moveValueText(move, move.to!)}</b>
+                    <small>　{points(move.gain)}</small>
+                  </li>
+                ))}
+              </ul>
+              <p>
+                只动已启用措施的参数，每个参数最多在计划值上再走完“计划值到理想极限”的一半
+                {locked.length > 0 &&
+                  `；${locked.map((m) => m.name).join("、")}标了“参数不改进”，不动`}
+                。加码后的取值超出了原计划，采纳前要确认技术上做得到；也可以在下面逐项改成别的组合。
+              </p>
+            </div>
+            <button className="rw-button is-primary" onClick={adoptTune}>
+              采用建议
+            </button>
+          </>
         )}
         {recommendation.kind === "add" && (
           <>
@@ -436,6 +490,9 @@ export default function StepDesign() {
           </div>
         </details>
       )}
+      <ScaleCurves />
+      <RecoveryChain compare />
+      <ComputationTrace views={["design", "baseline"]} />
       <FaultChainComparison />
 
       <ArchitectureDiagram
@@ -1673,14 +1730,7 @@ function SweetSection() {
           : isRatio(spot.param)
             ? Number((value * 100).toFixed(1)) + "%"
             : formatParam(spot.param, value),
-    moveText = (move: SweetMove, value: number) =>
-      move.op === "reduce"
-        ? "降低 " + percent(value, 0)
-        : move.op === "subtract"
-          ? "减少 " + formatParam(move.param!, value)
-          : isRatio(move.param!)
-            ? Number((value * 100).toFixed(1)) + "%"
-            : formatParam(move.param!, value),
+    moveText = moveValueText,
     kinds: Record<SweetMove["kind"], string> = {
       add: "启用",
       release: "纳入设计",
@@ -1775,7 +1825,7 @@ function SweetSection() {
                 : "已经在甜点上"}
             <small>
               {route.direction === "up"
-                ? "每一步选提升最大的动作，走到稳健目标就停"
+                ? "先只加码已启用措施的参数，不够再补措施，走到稳健目标就停"
                 : route.direction === "down"
                   ? "先去掉证据最弱的，再放宽损失最小的参数"
                   : "不需要调整"}
@@ -1807,7 +1857,10 @@ function SweetSection() {
               route.reached ? (
                 <>
                   从 <b>{percent(route.from)}</b> 走到{" "}
-                  <b>{percent(route.availability)}</b>：{summary}。
+                  <b>{percent(route.availability)}</b>：{summary}
+                  {route.moves.every((m) => m.kind === "tighten") &&
+                    "，不用再加机制"}
+                  。
                   {route.usesHeld &&
                     " 不动“暂不优化”的措施到不了稳健目标，路线里把它纳入了设计。"}
                 </>
@@ -2286,6 +2339,9 @@ function MeasureCard({
           <strong>
             {measure.name}
             {held && <span className="rw-tag">暂不优化</span>}
+            {measure.enabled && measure.hold && (
+              <span className="rw-tag">参数不改进</span>
+            )}
           </strong>
           <small>
             作用于：{targetText(model, measure)}
@@ -2465,18 +2521,18 @@ function MeasureCard({
               onCommit={(v) => patch((m) => void (m.applicability = v))}
             />
           </label>
-          {!measure.enabled && (
-            <label className="rw-check">
-              <input
-                type="checkbox"
-                checked={measure.hold}
-                onChange={(e) => patch((m) => void (m.hold = e.target.checked))}
-              />
-              <span>
-                暂不优化：保持现状，不进入推荐方案和组合排序（仍可在这里调参数看收益）
-              </span>
-            </label>
-          )}
+          <label className="rw-check">
+            <input
+              type="checkbox"
+              checked={measure.hold}
+              onChange={(e) => patch((m) => void (m.hold = e.target.checked))}
+            />
+            <span>
+              {measure.enabled
+                ? "参数不改进：留在方案里，推荐和甜点路线不动它的参数（仍可在这里手动调）"
+                : "暂不优化：保持现状，不进入推荐方案和组合排序（仍可在这里调参数看收益）"}
+            </span>
+          </label>
           {measure.rationale && (
             <p className="rw-measure-why">{measure.rationale}</p>
           )}
@@ -2537,6 +2593,92 @@ function MeasureCard({
     </article>
   );
 }
+
+/** 同一套故障率和恢复能力放到不同规模下：目标、现状与设计后三条线。 */
+function ScaleCurves() {
+  const { model } = useWorkbench(),
+    { cards } = model.scenario;
+  const chart = useMemo(() => {
+    const curve = [...model.scenario.targetCurve].sort(
+        (a, b) => a.cards - b.cards,
+      ),
+      scales = new Set<number>();
+    for (let i = 0; i <= 24; i++)
+      scales.add(Math.round(10000 * 10 ** ((i / 24) * 2)));
+    for (const p of curve) scales.add(p.cards);
+    scales.add(cards);
+    const enabled = new Set(
+      model.measures.filter((m) => m.enabled).map((m) => m.id),
+    );
+    return {
+      curve,
+      points: [...scales]
+        .sort((a, b) => a - b)
+        .map((n) => {
+          const evaluate = createEvaluator({
+            ...model,
+            scenario: { ...model.scenario, cards: n },
+          });
+          return {
+            cards: n,
+            target: targetFromCurve(curve, n),
+            baseline: evaluate(new Set()),
+            design: evaluate(enabled),
+          };
+        }),
+    };
+  }, [model, cards]);
+  return (
+    <Disclosure title="不同规模下的现状与设计后">
+      <LineChart
+        label="规模与可用度：目标曲线、现状与设计后"
+        xLabel="规模（卡，对数刻度）"
+        yLabel="可用度"
+        xLog
+        xTicks={[10000, 30000, 100000, 300000, 1000000]}
+        formatX={(v) => scale(v)}
+        formatY={(v) => percent(v, 1)}
+        yMax={1}
+        vertical={[{ x: cards, label: "当前 " + scale(cards) }]}
+        series={[
+          {
+            name: "目标",
+            color: chartInk,
+            dashed: true,
+            points: chart.points
+              .filter((p) => p.target !== null)
+              .map((p) => ({ x: p.cards, y: p.target! })),
+            marks: chart.curve.map((p) => ({ x: p.cards, y: p.target })),
+          },
+          {
+            name: "现状",
+            color: chartNeutral,
+            points: chart.points.map((p) => ({ x: p.cards, y: p.baseline })),
+          },
+          {
+            name: "设计后",
+            color: seriesColors[0],
+            points: chart.points.map((p) => ({ x: p.cards, y: p.design })),
+          },
+        ]}
+      />
+      <p className="rw-hint">
+        同一套故障率和恢复能力放到不同规模下的可用度。现状与设计后的曲线随规模下降，是因为故障次数随卡数增加；固定数量的部件（如机房供配电）不随规模变化。圆点是第
+        1 步给定的目标。
+      </p>
+    </Disclosure>
+  );
+}
+
+/** 路线或建议里一个动作的取值写法。 */
+const moveValueText = (move: SweetMove, value: number) =>
+  move.op === "reduce"
+    ? "降低 " + percent(value, 0)
+    : move.op === "subtract"
+      ? "减少 " + formatParam(move.param!, value)
+      : isRatio(move.param!)
+        ? Number((value * 100).toFixed(1)) + "%"
+        : formatParam(move.param!, value);
 
 /** 一个参数取值的写法：按比例降低写百分数，其余按参数类型。 */
 const effectValueText = (effect: MeasureEffect, value: number) =>

@@ -133,8 +133,14 @@ const evidenceRank: Record<EvidenceState, number> = {
 };
 
 export interface Recommendation {
-  /** met：现有设计已达标；add：补充这些措施即可达标；short：措施库用尽仍不达标。 */
-  kind: "met" | "add" | "short";
+  /**
+   * met：现有设计已达标；tune：不加措施，把已启用措施的参数加码即可达标；
+   * add：补充这些措施即可达标；short：措施库用尽仍不达标。
+   */
+  kind: "met" | "tune" | "add" | "short";
+  /** kind 为 tune 时：要调整的参数，以及调整之后的措施清单（可直接作为新方案）。 */
+  tune: SweetMove[];
+  measures?: Measure[];
   /** 在已启用措施之外建议补充的措施。 */
   add: string[];
   availability: number;
@@ -155,8 +161,9 @@ export interface Recommendation {
 }
 
 /**
- * 在已启用措施的基础上，找出达标所需补充的最少措施。
- * 数量相同时优先证据更充分的组合，其次优先可用度更高的组合。
+ * 给出达标建议。先不加措施：只把已启用措施的参数在计划值上加码（幅度不超过“计划值到理想极限”的一半，
+ * 标了“参数不改进”的措施不动），能达标就建议调参数；调参数到不了，再在已启用措施的基础上找需要补充的最少措施。
+ * 补充措施时数量相同优先证据更充分的组合，其次优先可用度更高的组合。
  */
 export function recommend(model: CoreModel): Recommendation {
   const target = targetAtScale(model, model.scenario.cards),
@@ -199,7 +206,28 @@ export function recommend(model: CoreModel): Recommendation {
       minimal: true,
       held,
       heldGain: heldGainOver(active),
+      tune: [],
     };
+  // 先试只调参数：不启用新的措施
+  const tuned = sweetRoute(model, 0, { tuneOnly: true });
+  if (tuned.reached && tuned.moves.length) {
+    const next = { ...model, measures: tuned.measures };
+    if (goalEvaluator(next)(new Set(enabledIds(next))) >= 1)
+      return {
+        kind: "tune",
+        add: [],
+        availability: tuned.availability,
+        ceiling: Math.max(ceiling, tuned.availability),
+        shortfall: 0,
+        furtherReduction: 0,
+        removable: [],
+        minimal: false,
+        held,
+        heldGain: 0,
+        tune: tuned.moves,
+        measures: tuned.measures,
+      };
+  }
   const withAdded = (picked: Measure[]) =>
     availabilityOf(new Set([...active, ...picked.map((m) => m.id)]));
   const scoreAdded = (picked: Measure[]) =>
@@ -278,6 +306,7 @@ export function recommend(model: CoreModel): Recommendation {
       minimal,
       held,
       heldGain: heldGainOver([...active, ...best.ids]),
+      tune: [],
     };
   const reachIds = new Set([...active, ...reach.map((m) => m.id)]),
     full = assess(model, applyMeasures(model, reachIds)).system,
@@ -294,6 +323,7 @@ export function recommend(model: CoreModel): Recommendation {
     minimal: false,
     held,
     heldGain: heldGainOver(reachIds),
+    tune: [],
   };
 }
 
@@ -1023,10 +1053,12 @@ function effectRange(model: CoreModel, measure: Measure, index: number) {
 /**
  * 走到设计甜点的路线。甜点 = 目标 + 稳健余量。
  *
- * 还没到甜点时（上行）：每一步在“启用一项措施”和“把一个已启用参数往理想极限再推 10%”里
- * 选系统可用度提升最大的一个动作，直到刚好到达甜点；最后一步按需要的幅度截断，不多做。
+ * 还没到甜点时（上行）：先不加措施，只把已启用措施的参数加码——每一步把提升最大的那个参数
+ * 往理想极限再推 10%，直到到达甜点；最后一步按需要的幅度截断，再往更严的方向取整到好读的刻度。
  * 参数不会一路推到“耗时为 0”这样的理想极限：每个参数最多在计划值的基础上再走完
- * “计划值到理想极限”这段的 stretch 比例（默认一半）。先不动“暂不优化”的措施，到不了时再把它们放进候选。
+ * “计划值到理想极限”这段的 stretch 比例（默认一半）；在方案里但标了“参数不改进”的措施不动。
+ * 只调参数到不了时，每一步改在“启用一项措施”和“加码一个参数”里选提升最大的动作；
+ * 还到不了，才把没启用的“暂不优化”措施放进候选。options.tuneOnly 为真时只走第一种。
  *
  * 高出甜点时（下行）：先去掉“去掉后仍在甜点之上”的措施（去掉反而更高的先去，
  * 其余先去证据最弱的），再按放宽到底损失从小到大，把参数逐个往现状放宽，直到余量刚好用完。
@@ -1037,9 +1069,10 @@ function effectRange(model: CoreModel, measure: Measure, index: number) {
 export function sweetRoute(
   model: CoreModel,
   margin = 0.01,
-  options: { stretch?: number } = {},
+  options: { stretch?: number; tuneOnly?: boolean } = {},
 ): SweetRoute {
   const stretch = Math.min(1, Math.max(0, options.stretch ?? 0.5)),
+    tuneOnly = options.tuneOnly ?? false,
     target = targetAtScale(model, model.scenario.cards),
     robust = Math.min(0.999999, target + margin),
     copy = (list: Measure[]) =>
@@ -1113,7 +1146,33 @@ export function sweetRoute(
     } else moves.push(move);
   };
 
-  function climb(allowHeld: boolean, level: number) {
+  /** 把最后一步的取值往更严的方向取整到好读的刻度，不越过加码上限。 */
+  const snap = (measure: Measure, index: number, value: number) => {
+    const range = ranges.get(measure.id)![index]!,
+      effect = measure.effects[index],
+      stricter = range.limit > range.start ? 1 : -1,
+      hours = effect.param.endsWith("ours"),
+      step =
+        effect.op === "reduce" || !(hours || effect.param === "fit")
+          ? 0.005
+          : hours
+            ? value >= 1
+              ? 0.25
+              : value >= 1 / 6
+                ? 1 / 60
+                : 5 / 3600
+            : value >= 10
+              ? 1
+              : 0.1,
+      rounded =
+        (stricter > 0
+          ? Math.ceil(value / step - 1e-9)
+          : Math.floor(value / step + 1e-9)) * step,
+      cap = valueAt(measure, index, caps.get(measure.id)![index]);
+    return stricter > 0 ? Math.min(rounded, cap) : Math.max(rounded, cap);
+  };
+
+  function climb(allowHeld: boolean, level: number, allowAdd = true) {
     let list = copy(model.measures),
       current = from;
     const moves: SweetMove[] = [],
@@ -1155,6 +1214,7 @@ export function sweetRoute(
           category: measure.category,
         };
         if (!measure.enabled) {
+          if (!allowAdd) continue;
           if (held.has(measure.id) && !allowHeld) continue;
           const next = list.map((m) =>
               m.id === measure.id ? { ...m, enabled: true, hold: false } : m,
@@ -1171,6 +1231,8 @@ export function sweetRoute(
           });
           continue;
         }
+        // 在方案里但标了“参数不改进”的措施：不动它的参数
+        if (measure.hold) continue;
         measure.effects.forEach((effect, index) => {
           if (!ranges.get(measure.id)![index]) return;
           const degree = degreeOf(measure, index),
@@ -1219,7 +1281,7 @@ export function sweetRoute(
             high = middle;
           else low = middle;
         }
-        const to = valueAt(measure, index, high);
+        const to = snap(measure, index, valueAt(measure, index, high));
         chosen.list = withValue(list, id, index, to);
         chosen.value = evaluate(chosen.list);
         chosen.move.to = to;
@@ -1377,12 +1439,25 @@ export function sweetRoute(
       measures: down.list,
     };
   }
-  // 先不动“暂不优化”的措施；到不了甜点时再把它们放进候选
-  const plain = climb(false, robust),
-    up =
-      plain.availability >= robust - tolerance || !anyHeld
-        ? plain
-        : climb(true, robust);
+  // 只调参数：不启用新的措施，只把已启用措施的参数加码
+  if (tuneOnly) {
+    const tuned = climb(false, robust, false);
+    return {
+      ...common,
+      direction: "up",
+      availability: tuned.availability,
+      reached: tuned.availability >= robust - tolerance,
+      moves: tuned.moves,
+      usesHeld: false,
+      measures: tuned.list,
+    };
+  }
+  // 先只调参数；到不了再考虑启用候选措施；还到不了，才把“暂不优化”的措施放进候选
+  const reaches = (r: { availability: number }) =>
+      r.availability >= robust - tolerance,
+    tuned = climb(false, robust, false),
+    plain = reaches(tuned) ? tuned : climb(false, robust),
+    up = reaches(plain) || !anyHeld ? plain : climb(true, robust);
   return {
     ...common,
     direction: "up",

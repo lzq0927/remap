@@ -64,8 +64,8 @@ const REWORK = CKPT_INTERVAL / 2;
 // 人工恢复 4 小时。
 const MANUAL = 4;
 /**
- * 恢复链：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功再走 CKPT 回滚，失败转人工；
- * CKPT 回滚失败也转人工（走法由用户 2026-11-25 确认）。
+ * 恢复链：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复、不再走 CKPT 回滚，
+ * 失败（1%）才走 CKPT 回滚；CKPT 回滚失败转人工（走法由用户 2026-12-13 确认）。
  * 现状没有弹性恢复（成功率为 0，不在链上）：进程重调度失败后直接走 CKPT 回滚，
  * 回滚失败再转人工（用户 2026-11-26 确认）。弹性恢复具备后才插到进程重调度和 CKPT 回滚之间。
  * 进程重调度、弹性恢复、CKPT 回滚失败时不消耗时间，只有成功才花掉这一级的耗时（用户 2026-12-03 确认）。
@@ -83,7 +83,8 @@ const chain = (withProcess: boolean) =>
           },
         }
       : {}),
-    elastic: { success: 0, then: "next", onFail: "manual" },
+    // 弹性恢复成功即恢复：不回滚、不重算；失败才走 CKPT 回滚
+    elastic: { success: 0, rollback: false },
     restart: { success: 0.99, hours: CKPT_RESTORE, failHours: 0 },
     manual: { success: 1, hours: MANUAL },
   });
@@ -225,8 +226,8 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["aicore-sdc"],
       [effect("fit", "reduce", 0.6)],
-      "上线前与在网周期压测筛除易产生静默错误的核，AICore 静默故障消减 60%。用户 2026-11-24 的方案里有这一项；2026-11-26 核算 MTBF 时只计 HBM 纠错和下一代光模块，这里默认不启用。",
-      { ...user, enabled: false },
+      "上线前与在网周期压测筛除易产生静默错误的核，AICore 静默故障消减 60%。",
+      user,
     ),
     measure(
       "hbm-ecc",
@@ -252,8 +253,8 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["node-fault", "npu-fault", "hbm-uce", "aicore-sdc"],
       [effect("fit", "reduce", 0.1)],
-      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组，失效率消减 10%。压测占用的时间未计入。用户 2026-11-24 的方案里有这一项；2026-11-26 核算 MTBF 时只计 HBM 纠错和下一代光模块，这里默认不启用。",
-      { ...user, enabled: false },
+      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组，失效率消减 10%。压测占用的时间未计入。",
+      user,
     ),
     measure(
       "memory-predict",
@@ -388,12 +389,12 @@ export function defaultMeasures(): Measure[] {
         effect("process.success", "set", PROCESS.success),
         effect("process.hours", "set", PROCESS.hours),
       ],
-      "现有机制，改进前后保持一致：成功率 0.3、耗时 240 秒，用户方案里暂不优化。标为“暂不优化”后不进入推荐方案和组合路径；展开可以看成功率、耗时各做到多少值多少，再决定要不要纳入。基础机制的设计目标是成功率 0.95、耗时 60 秒。",
+      "现有机制，一直在用，改进前后保持一致：成功率 0.3、耗时 240 秒。在方案里但标为“参数不改进”：推荐和甜点路线都不动它的参数；展开可以看成功率、耗时各做到多少值多少。基础机制的设计目标是成功率 0.95、耗时 60 秒。",
       {
-        source: "用户方案（2026-11-25）；设计目标见基础机制 R-PROCESS",
+        ...user,
+        source: "用户方案（2026-12-13）；设计目标见基础机制 R-PROCESS",
+        // 一直有、参数不改进：留在方案里，推荐和甜点路线不动它的参数
         hold: true,
-        // 优化它还没有立项：改进后的取值一旦调高，只能算设计假设
-        evidence: "assumed",
       },
     ),
     // 弹性恢复
@@ -406,7 +407,7 @@ export function defaultMeasures(): Measure[] {
         effect("elastic.success", "set", 0.99),
         effect("elastic.hours", "set", seconds(60)),
       ],
-      "以前没有。隔离并替换故障资源、重建通信域，成功率 0.99，耗时 60 秒；成功后再走 CKPT 回滚，失败转人工。用户说明当前参数粒度较粗。",
+      "以前没有。隔离并替换故障资源、重建通信域，成功率 0.99，耗时 60 秒；成功即恢复，不回滚、不重算，失败的 1% 才走 CKPT 回滚。",
       user,
     ),
     measure(

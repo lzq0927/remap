@@ -827,8 +827,15 @@ function StageTimes({
   );
 }
 
-/** 恢复链与计算过程：选一个故障模式，对比措施前后的每一环。 */
-export default function RecoveryChain() {
+/**
+ * 恢复链与计算过程：选一个故障模式，看每一环的概率和时间。
+ * compare 为真时并排对比措施前后（第 3 步用）；否则只看现状（第 2 步评估时还不出现设计后）。
+ */
+export default function RecoveryChain({
+  compare = false,
+}: {
+  compare?: boolean;
+}) {
   const { model, analysis } = useWorkbench(),
     designModes = useMemo(() => applyMeasures(model).modes, [model]),
     results = analysis.baseline.modules.flatMap((m) => m.modes),
@@ -849,8 +856,10 @@ export default function RecoveryChain() {
     afterStages = stageLoss(after),
     beforeLadder = ladderOutcomes(before),
     afterLadder = ladderOutcomes(after),
-    values = new Map(stageValues(after).map((v) => [v.level, v] as const)),
-    changed = JSON.stringify(before) !== JSON.stringify(after);
+    values = new Map(
+      stageValues(compare ? after : before).map((v) => [v.level, v] as const),
+    ),
+    changed = compare && JSON.stringify(before) !== JSON.stringify(after);
   const cell = (value: number) => (value > 0 ? duration(value) : "—");
   const levelText = (
     mode: FaultMode,
@@ -915,7 +924,7 @@ export default function RecoveryChain() {
       .filter(
         (level) =>
           beforeLadder.some((o) => o.level === level) ||
-          afterLadder.some((o) => o.level === level),
+          (compare && afterLadder.some((o) => o.level === level)),
       )
       .map((level, index) => {
         const stage = values.get(level),
@@ -995,9 +1004,9 @@ export default function RecoveryChain() {
         </label>
       </div>
       <p className="rw-hint">
-        故障发生后先被检出，或漏检后被兜底手段发现；然后沿恢复链从小到大走：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功后再走
-        CKPT 回滚，失败转人工；CKPT 回滚失败也转人工。弹性恢复还不具备时成功率为
-        0，进程重调度失败的故障只能转人工。每一环的“概率 ×
+        故障发生后先被检出，或漏检后被兜底手段发现；然后沿恢复链从小到大走：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，不回滚、不重算，失败才走
+        CKPT 回滚；CKPT 回滚失败转人工。弹性恢复还不具备时成功率为
+        0，进程重调度失败的故障直接走 CKPT 回滚。每一环的“概率 ×
         时间”相加就是单次等效损失，再乘故障频次和运行时间占比得到每周损失。
       </p>
       <div className="rw-chain-figures">
@@ -1022,8 +1031,12 @@ export default function RecoveryChain() {
               <th>环节</th>
               <th>现状：概率 × 时间</th>
               <th className="is-num">期望损失</th>
-              <th>设计后：概率 × 时间</th>
-              <th className="is-num">期望损失</th>
+              {compare && (
+                <>
+                  <th>设计后：概率 × 时间</th>
+                  <th className="is-num">期望损失</th>
+                </>
+              )}
               <th>这一级值多少</th>
             </tr>
           </thead>
@@ -1041,17 +1054,21 @@ export default function RecoveryChain() {
                   <td>{name}</td>
                   <td className="rw-muted">{beforeText}</td>
                   <td className="is-num">{cell(beforeValue)}</td>
-                  <td className="rw-muted">{afterText}</td>
-                  <td
-                    className={
-                      "is-num" +
-                      (Math.abs(afterValue - beforeValue) > 1e-12
-                        ? " is-changed"
-                        : "")
-                    }
-                  >
-                    {cell(afterValue)}
-                  </td>
+                  {compare && (
+                    <>
+                      <td className="rw-muted">{afterText}</td>
+                      <td
+                        className={
+                          "is-num" +
+                          (Math.abs(afterValue - beforeValue) > 1e-12
+                            ? " is-changed"
+                            : "")
+                        }
+                      >
+                        {cell(afterValue)}
+                      </td>
+                    </>
+                  )}
                   <td>{worth ?? <span className="rw-muted">—</span>}</td>
                 </tr>
               ),
@@ -1089,8 +1106,12 @@ export default function RecoveryChain() {
                 <td>{name}</td>
                 <td />
                 <td className="is-num">{beforeValue}</td>
-                <td />
-                <td className="is-num">{afterValue}</td>
+                {compare && (
+                  <>
+                    <td />
+                    <td className="is-num">{afterValue}</td>
+                  </>
+                )}
                 <td />
               </tr>
             ))}
@@ -1098,9 +1119,9 @@ export default function RecoveryChain() {
         </table>
       </div>
       <p className="rw-hint">
-        “这一级值多少”按设计后的恢复链算：把这一级拿掉（成功率设为
-        0）后，单次等效损失会增加多少，等于 到达概率 × [成功率 ×
-        成功所避免的后续时间 −
+        “这一级值多少”按{compare ? "设计后" : "现状"}
+        的恢复链算：把这一级拿掉（成功率设为 0）后，单次等效损失会增加多少，等于
+        到达概率 × [成功率 × 成功所避免的后续时间 −
         本级耗时]。下面一行是盈亏平衡点：耗时不变时成功率至少做到多少，或成功率不变时耗时最多多长，这一级才不亏。写“反而多花”的级别，是成功率低于平衡点；写“做到
         100%
         也不划算”的，是它成功后并没有避开后面的环节，需要看它是否让后面的环节更快或更可靠（在恢复阶梯里填“接力参数”）。
@@ -1110,9 +1131,15 @@ export default function RecoveryChain() {
 }
 
 /** 可用度是怎么算出来的：各故障模式的频次 × 单次损失，合成系统可用度。 */
-export function ComputationTrace() {
+export function ComputationTrace({
+  views = ["baseline"],
+}: {
+  /** 可切换的口径；第 2 步只给现状，第 3 步起才给设计后。 */
+  views?: ("baseline" | "design")[];
+}) {
   const { model, analysis } = useWorkbench(),
-    [view, setView] = useState<"baseline" | "design">("baseline"),
+    [picked, setView] = useState<"baseline" | "design">(views[0]),
+    view = views.includes(picked) ? picked : views[0],
     assessed = view === "design" ? analysis.design : analysis.baseline,
     system = assessed.system,
     rows = assessed.modules
@@ -1124,23 +1151,30 @@ export function ComputationTrace() {
     <section className="rw-card" aria-label="可用度计算过程">
       <div className="rw-card-head">
         <h2>可用度是怎么算出来的</h2>
-        <div className="rw-tabs" role="tablist" aria-label="计算过程显示">
+        <div
+          className="rw-tabs"
+          role="tablist"
+          aria-label="计算过程显示"
+          hidden={views.length < 2}
+        >
           {(
             [
               ["baseline", "现状"],
               ["design", "设计后"],
             ] as const
-          ).map(([id, name]) => (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={view === id}
-              className={view === id ? "is-active" : ""}
-              onClick={() => setView(id)}
-            >
-              {name}
-            </button>
-          ))}
+          )
+            .filter(([id]) => views.includes(id))
+            .map(([id, name]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={view === id}
+                className={view === id ? "is-active" : ""}
+                onClick={() => setView(id)}
+              >
+                {name}
+              </button>
+            ))}
         </div>
       </div>
       <div className="rw-table-wrap">

@@ -420,8 +420,13 @@ export function effectSummary(model: CoreModel, measure: Measure) {
   if (effect.op === "add")
     return `${name}增加 ${paramText(effect.param, effect.value)}`;
   const base = baseValue(model, measure, effect.param);
-  if (base !== null)
-    return `${name} ${paramText(effect.param, base)} → ${paramText(effect.param, applyEffect(effect, base, measure.applicability))}`;
+  if (base !== null) {
+    const next = applyEffect(effect, base, measure.applicability);
+    // 取值和现状相同的措施（如一直在用、参数不改进的进程重调度）：写“保持”而不是“a → a”
+    if (Math.abs(next - base) < 1e-12)
+      return `${name}保持 ${paramText(effect.param, base)}`;
+    return `${name} ${paramText(effect.param, base)} → ${paramText(effect.param, next)}`;
+  }
   const values = model.modes
       .filter((mode) => measure.modeIds.includes(mode.id))
       .map((mode) => readParam(mode, effect.param)),
@@ -786,6 +791,15 @@ const effectText = (effect: Measure["effects"][number], value: number) =>
       ? "减少 " + paramText(effect.param, value)
       : paramText(effect.param, value);
 
+/** “只调参数”建议的一句话写法：措施 参数 原值 → 新值。 */
+const tuneText = (moves: Analysis["recommendation"]["tune"]) =>
+  moves
+    .map((move) => {
+      const effect = { param: move.param!, op: move.op!, value: move.to! };
+      return `${move.name}${fieldName(move.param!)} ${effectText(effect, move.from!)} → ${effectText(effect, move.to!)}`;
+    })
+    .join("；");
+
 /** 在一组候选里找数量最少、能把可用度推到目标的补充组合；找不到返回 null。 */
 function smallestReaching(
   evaluate: (ids: Set<string>) => number,
@@ -1009,9 +1023,11 @@ export function buildBrief(
             {
               head: "还差：",
               text:
-                recommendation.kind === "add"
-                  ? `再启用 ${recommendation.add.map(nameOf).join("、")} 可达 ${percent(recommendation.availability)}。`
-                  : `措施库里参与设计的措施全部做足只到 ${percent(recommendation.ceiling)}，需要加码参数或新增措施。`,
+                recommendation.kind === "tune"
+                  ? `不用再加机制，调整 ${recommendation.tune.length} 个参数可达 ${percent(recommendation.availability)}：${tuneText(recommendation.tune)}。`
+                  : recommendation.kind === "add"
+                    ? `再启用 ${recommendation.add.map(nameOf).join("、")} 可达 ${percent(recommendation.availability)}。`
+                    : `措施库里参与设计的措施全部做足只到 ${percent(recommendation.ceiling)}，需要加码参数或新增措施。`,
             },
           ]
         : []),
@@ -1196,6 +1212,19 @@ export function buildBrief(
           ? `；独立仿真里 ${percent(verification.design.passRatio, 1)} 的窗口达到目标。`
           : "。"),
     });
+    if (!reaches && recommendation.kind === "tune") {
+      rows.push({
+        name: `＋调整 ${recommendation.tune.length} 个参数`,
+        value: recommendation.availability,
+        color: C.green,
+        note: "达标",
+        label: "",
+      });
+      notes.push({
+        head: `不加机制，调 ${recommendation.tune.length} 个参数达标：`,
+        text: `${tuneText(recommendation.tune)}，到 ${percent(recommendation.availability)}。加码后的取值超出原计划，要先确认做得到。`,
+      });
+    }
     if (!reaches && recommendation.kind === "add") {
       rows.push({
         name: `＋推荐的 ${recommendation.add.length} 项`,
@@ -1234,9 +1263,11 @@ export function buildBrief(
           ? `路线：已有证据或已立项的 ${firm.length} 项只到 ${percent(firmValue!, 1)}，补上 ${soft.length} 项后达到 ${percent(after.availability, 1)}`
           : reaches
             ? `路线：${enabled.length} 项措施把可用度从 ${percent(before.availability, 1)} 带到 ${percent(after.availability, 1)}`
-            : recommendation.kind === "add"
-              ? `路线：当前方案到 ${percent(after.availability, 1)}，再启用 ${recommendation.add.length} 项可达标`
-              : `路线：当前方案到 ${percent(after.availability, 1)}，措施库全做也只到 ${percent(recommendation.ceiling, 1)}`,
+            : recommendation.kind === "tune"
+              ? `路线：当前方案到 ${percent(after.availability, 1)}，不加机制、调整 ${recommendation.tune.length} 个参数可达标`
+              : recommendation.kind === "add"
+                ? `路线：当前方案到 ${percent(after.availability, 1)}，再启用 ${recommendation.add.length} 项可达标`
+                : `路线：当前方案到 ${percent(after.availability, 1)}，措施库全做也只到 ${percent(recommendation.ceiling, 1)}`,
         "横条是系统可用度，虚线是目标。按措施参数的把握程度分步：先看已有实测证据或已立项的措施能到哪里，再看还要补什么、补到什么程度才稳。",
         [
           ...hbars(LEFT, TOP + 0.55, WIDTH * 0.62, 4.2, rows, {
@@ -1869,7 +1900,7 @@ export function buildBrief(
           TOP + 0.34,
           WIDTH - 6.5,
           0.3,
-          "按损失负荷占比；每一级不论成败都要花掉它的尝试时间",
+          "按损失负荷占比；每一级成功才花掉它的耗时",
           10.5,
           { color: C.muted },
         ),
@@ -2386,7 +2417,7 @@ export function buildBrief(
           : `设计甜点：方案正好落在稳健目标 ${percent(route.robust, 1)} 上`,
       `稳健目标 = 目标 ${percent(target)} + 余量 ${points(margin).replace("+", "")}（${verification?.design.robustMargin !== undefined ? "取自独立仿真的窗口波动" : "未运行验证，暂取 1 pp"}）：均值只是刚好达标时，会有相当一部分周不达标。` +
         (route.direction === "up"
-          ? "每一步选提升最大的动作，走到稳健目标就停；参数最多在计划值的基础上再走完剩余改进空间的一半。"
+          ? "先不加机制，只把已启用措施的参数加码，够了就停；不够再补措施。参数最多在计划值的基础上再走完剩余改进空间的一半。"
           : route.direction === "down"
             ? "先去掉证据最弱的措施，再放宽损失最小的参数，余量用完为止。"
             : ""),

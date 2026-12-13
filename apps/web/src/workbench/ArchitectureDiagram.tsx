@@ -266,8 +266,7 @@ function Tag({
             </tspan>
           </text>
           <T x={x + 10} y={y + 33} size={11} fill={muted}>
-            损失预算 {hours(info.budgetHours)} · 现状{" "}
-            {percent(info.availability)}
+            损失预算 {hours(info.budgetHours)}
           </T>
         </>
       ) : (
@@ -499,40 +498,45 @@ export default function ArchitectureDiagram({
     active === "target"
       ? `${info.name}，目标可用度 ${percent(info.targetAvailability)}，损失预算 ${hours(info.budgetHours)}`
       : `${info.name}，${viewNames[active]}可用度 ${percent(info.availability)}，目标 ${percent(info.targetAvailability)}，${usageLabel(info.usage)}`;
-  const details = (info: SlotInfo) => (
-    <>
-      <strong>{percent(info.availability)}</strong>
-      <span>
-        {info.name} · {active === "design" ? "设计后" : "现状"}可用度
-      </span>
-      <strong>{percent(info.targetAvailability)}</strong>
-      <span>目标可用度</span>
-      <strong>{fit(info.fitPerCard)} FIT</strong>
-      <span>每卡故障率</span>
-      <strong>{rateText(info.weeklyEvents)}</strong>
-      <span>连续运行 168 小时的故障频次</span>
-      <strong>{count(info.observedEvents, 1)} 次</strong>
-      <span>本窗口实际发生（已扣停机时间）</span>
-      <strong>
-        {hours(info.lossHours)} / {hours(info.budgetHours)}
-      </strong>
-      <span>窗口损失 / 预算</span>
-      <strong>{duration(info.mtbfHours)}</strong>
-      <span>MTBF</span>
-      <strong>{duration(info.mttrHours)}</strong>
-      <span>单次等效损失</span>
-      <strong>
-        {hours(info.lossHours)} / {hours(info.budgetHours)}
-      </strong>
-      <span>损失 / 预算</span>
-      {active !== "target" && (
-        <>
-          <strong>{usageLabel(info.usage)}</strong>
-          <span>与分配预算相比</span>
-        </>
-      )}
-    </>
-  );
+  // 目标视图只给目标和预算：现状要到第 2 步评估才出现
+  const details = (info: SlotInfo) =>
+    active === "target" ? (
+      <>
+        <strong>{percent(info.targetAvailability)}</strong>
+        <span>{info.name} · 目标可用度</span>
+        <strong>{hours(info.budgetHours)}</strong>
+        <span>窗口损失预算</span>
+      </>
+    ) : (
+      <>
+        <strong>{percent(info.availability)}</strong>
+        <span>
+          {info.name} · {active === "design" ? "设计后" : "现状"}可用度
+        </span>
+        <strong>{percent(info.targetAvailability)}</strong>
+        <span>目标可用度</span>
+        <strong>{fit(info.fitPerCard)} FIT</strong>
+        <span>每卡故障率</span>
+        <strong>{rateText(info.weeklyEvents)}</strong>
+        <span>连续运行 168 小时的故障频次</span>
+        <strong>{count(info.observedEvents, 1)} 次</strong>
+        <span>本窗口实际发生（已扣停机时间）</span>
+        <strong>
+          {hours(info.lossHours)} / {hours(info.budgetHours)}
+        </strong>
+        <span>窗口损失 / 预算</span>
+        <strong>{duration(info.mtbfHours)}</strong>
+        <span>MTBF</span>
+        <strong>{duration(info.mttrHours)}</strong>
+        <span>单次等效损失</span>
+        <strong>
+          {hours(info.lossHours)} / {hours(info.budgetHours)}
+        </strong>
+        <span>损失 / 预算</span>
+        <strong>{usageLabel(info.usage)}</strong>
+        <span>与分配预算相比</span>
+      </>
+    );
 
   const context: TopoContext = {
     slots,
@@ -573,11 +577,13 @@ export default function ArchitectureDiagram({
           {analysis.requirements.map((d) => (
             <div key={d.id}>
               <strong>{d.name}</strong>
-              <span>
-                {active === "design"
-                  ? "设计后 " + percent(d.design.availability, 5)
-                  : "现状 " + percent(d.baseline.availability, 5)}
-              </span>
+              {active !== "target" && (
+                <span>
+                  {active === "design"
+                    ? "设计后 " + percent(d.design.availability, 5)
+                    : "现状 " + percent(d.baseline.availability, 5)}
+                </span>
+              )}
               <span>
                 {d.target === null
                   ? "分配目标 " + percent(d.allocatedTarget, 5)
@@ -1091,7 +1097,7 @@ export default function ArchitectureDiagram({
             </T>
             <T x={776} y={670} fill="#475467">
               {active === "target"
-                ? "第二行：每个窗口的损失预算 · 现状可用度"
+                ? "第二行：每个窗口的损失预算"
                 : "第二行：每周损失小时 · 连续运行一周的故障频次"}
             </T>
             {active === "target" ? (
@@ -1238,7 +1244,7 @@ export default function ArchitectureDiagram({
                 {percent(active === "target" ? target : system.availability)}
                 <tspan fontSize={12.5} fontWeight={400} fill={muted}>
                   {active === "target"
-                    ? "　系统目标 · 现状 " + percent(system.availability)
+                    ? "　系统目标"
                     : `　${viewNames[active]} → 目标 ${percent(target)}`}
                 </tspan>
               </text>
