@@ -186,7 +186,10 @@ const effect = (
   param: MeasureEffect["param"],
   op: MeasureEffect["op"],
   value: number,
-): MeasureEffect => ({ param, op, value });
+  /** 实际最多能做到多少；不给则由推荐按比例估。 */
+  cap?: number,
+): MeasureEffect =>
+  cap === undefined ? { param, op, value } : { param, op, value, cap };
 const measure = (
   id: string,
   name: string,
@@ -252,8 +255,8 @@ export function defaultMeasures(): Measure[] {
       "在线压测增强与筛查",
       "prevent",
       ["node-fault", "npu-fault", "hbm-uce", "aicore-sdc"],
-      [effect("fit", "reduce", 0.1)],
-      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组，失效率消减 10%。压测占用的时间未计入。",
+      [effect("fit", "reduce", 0.1, 0.3)],
+      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组，失效率消减 10%；压测能筛掉的比例有限，加码上限按 30% 计（做不到 50%）。压测占用的时间未计入。",
       user,
     ),
     measure(
@@ -290,8 +293,8 @@ export function defaultMeasures(): Measure[] {
       "静默故障在线检测",
       "detect",
       SDC,
-      [effect("coverage", "set", 0.95)],
-      "针对静默类故障：检出率从 90% 提到 95%，检测时间保持 10 秒；漏检分支减半。",
+      [effect("coverage", "set", 0.95, 0.99)],
+      "针对静默类故障：检出率从 90% 提到 95%，检测时间保持 10 秒；漏检分支减半。检出率最多可以做到 99%。",
       user,
     ),
     measure(

@@ -1397,6 +1397,15 @@ h2.rw-direction {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* 这个参数实际最多能做到多少：推荐和甜点路线加码时的上限 */
+.rw-effect-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
 .rw-effect .rw-duration {
   width: 168px;
 }

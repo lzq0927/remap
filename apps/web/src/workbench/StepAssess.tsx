@@ -409,6 +409,8 @@ export default function StepAssess() {
         />
       </div>
 
+      <RecoveryChain />
+
       <section className="rw-card" aria-label="硬件损失差距排序">
         <div className="rw-card-head">
           <h2>各模块的目标与差距</h2>
@@ -596,7 +598,6 @@ export default function StepAssess() {
 
       <LeverSection onSelect={setSelected} />
 
-      <RecoveryChain />
       <ComputationTrace />
 
       <Disclosure title="评估方法与假设">

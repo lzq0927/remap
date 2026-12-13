@@ -126,6 +126,10 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   );
   // 恢复链：进程重调度 → 弹性恢复 → CKPT 回滚 → 人工，每一环的概率和时间
   const chain = page.getByRole("region", { name: "恢复链与计算过程" });
+  // 恢复链排在“各模块的目标与差距”前面
+  expect((await chain.boundingBox())!.y).toBeLessThan(
+    (await gapTable.boundingBox())!.y,
+  );
   await expect(
     chain.getByRole("img", { name: /光模块失效的恢复链（现状）/ }),
   ).toBeVisible();
@@ -172,13 +176,13 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   const advice = page.getByRole("region", { name: "推荐方案" });
   // 一轮推荐不加机制：只调两个已启用措施的参数就达标；进程重调度参数不改进
   await expect(advice).toContainText(
-    "当前设计 90.97%，距目标还差 4.03 pp；不用再加机制，调整 2 个参数即可达到 95.14%",
+    "当前设计 90.97%，距目标还差 4.03 pp；不用再加机制，调整 2 个参数即可达到 95.07%",
   );
   const tune = advice.getByRole("list", { name: "建议调整的参数" });
   await expect(tune.getByRole("listitem")).toHaveCount(2);
-  await expect(tune).toContainText("静默故障在线检测 · 检出率：95% → 97.5%");
+  await expect(tune).toContainText("静默故障在线检测 · 检出率：95% → 99%");
   await expect(tune).toContainText(
-    "在线压测增强与筛查 · 故障率：降低 10% → 降低 50%",
+    "在线压测增强与筛查 · 故障率：降低 10% → 降低 20%",
   );
   await expect(advice).toContainText("进程重调度标了“参数不改进”，不动");
   const component = page.getByRole("region", { name: "组件级高可用" });
@@ -251,8 +255,21 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   const path = page.getByRole("region", { name: "组合收益路径" });
   // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR），每段有小计
   await expect(path).toContainText("第一段 · 组件级高可用（升 MTBF）");
-  await expect(path).toContainText("MTBF 17 分钟 → 52.7 分钟");
-  await expect(path).toContainText("做到第 11 项达标（95.67%）");
+  await expect(path).toContainText("MTBF 17 分钟 → 48.8 分钟");
+  // 只排已启用的 10 项，和上面打开的机制一一对应：有静默故障在线检测，没有未启用的漏检定期校验
+  await expect(path).toContainText("这里排的就是上面已启用的 10 项措施");
+  await expect(path).toContainText("10 项全部做完到 90.97%");
+  await expect(
+    path.getByRole("row", { name: /^6 静默故障在线检测/ }),
+  ).toContainText("90.20%");
+  await expect(path).not.toContainText("漏检静默故障定期校验");
+  await expect(path.getByRole("row", { name: /^10 进程重调度/ })).toContainText(
+    "参数不改进",
+  );
+  // 组合收益排在“各措施值多少”前面
+  expect((await path.boundingBox())!.y).toBeLessThan(
+    (await benefit.boundingBox())!.y,
+  );
   await expect(path).toContainText("第二段 · 系统级可靠性机制（降 MTTR）");
   await expect(
     path.getByRole("row", { name: /^1 Hi-One 下一代光模块/ }),
@@ -300,11 +317,11 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(sweet).toContainText("= 96.00%");
   const route = sweet.getByRole("group", { name: "走到甜点的路线" });
   await expect(route).toContainText(
-    "从 90.97% 走到 96.04%：6 个参数在计划值上加码，不用再加机制",
+    "从 90.97% 走到 96.00%：6 个参数在计划值上加码，不用再加机制",
   );
   await expect(
     route.getByRole("row", { name: /静默故障在线检测 · 检出率/ }),
-  ).toContainText("95% → 97.5%");
+  ).toContainText("95% → 99%");
   await expect(route).not.toContainText("进程重调度");
   // 不允许加码时只靠措施库的计划值：补两项措施
   await route.getByLabel("参数加码上限").selectOption("0");
@@ -360,15 +377,15 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 采用建议：启用的措施不变，只改两个参数，设计达标
   await advice.getByRole("button", { name: "采用建议" }).click();
   await expect(advice).toContainText("当前设计已达标");
-  await expect(summary).toContainText("95.14%");
+  await expect(summary).toContainText("95.07%");
   await expect(steps).toContainText("10 项措施 · 设计达标");
   await expect(component).toContainText("已启用 4 / 7");
   await expect(system).toContainText("已启用 6 / 22");
-  await expect(coverage).toHaveValue("97.5");
+  await expect(coverage).toHaveValue("99");
   // 达标但还没到稳健目标：路线仍然只加码参数；采纳后方案落在甜点上
-  await expect(focus).toContainText("这组措施可达 95.14%");
+  await expect(focus).toContainText("这组措施可达 95.07%");
   await expect(route).toContainText(
-    "从 95.14% 走到 96.00%：2 个参数在计划值上加码",
+    "从 95.07% 走到 96.00%：5 个参数在计划值上加码",
   );
   await route.getByRole("button", { name: "按这条路线调整方案" }).click();
   await expect(summary).toContainText("96.00%");
@@ -377,7 +394,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
     page
       .getByRole("region", { name: "架构上的设计结果" })
       .getByRole("group", { name: /^光模块，设计后可用度/ }),
-  ).toContainText("4.2次/周");
+  ).toContainText("2.1次/周");
 
   // 第 4 步：独立仿真，结果按任务保存
   await page.getByRole("button", { name: "下一步：机制验证" }).click();

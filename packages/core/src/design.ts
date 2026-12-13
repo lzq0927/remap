@@ -608,7 +608,7 @@ export interface PathStep {
 }
 /**
  * 组合收益路径：从现状出发，每一步加入“在已选措施基础上提升最大”的那一项。
- * 排在前面的就是考虑了相互重叠之后最值得先做的措施；没有提升的不再加入。
+ * 排在前面的就是考虑了相互重叠之后最值得先做的措施；没有提升的不再加入（complete 为真时除外）。
  * 标了“暂不优化”的措施不参与排序。
  */
 export function priorityPath(
@@ -621,6 +621,11 @@ export function priorityPath(
    * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR），各自内部仍按提升大小。
    */
   order: PathOrder = "gain",
+  /**
+   * 为真时把没有提升的措施也排进去（排在它那一段的最后）：路径的终点就是这组措施全做的结果，
+   * 列出来的措施与给定的那一组一一对应。
+   */
+  complete = false,
 ) {
   const evaluate = createEvaluator(model),
     chosen = new Set<string>(),
@@ -644,7 +649,7 @@ export function priorityPath(
       if (!pick || value > pick.value) pick = { measure, value };
     }
     // 这一段里没有还能提升的措施了：进入下一段
-    if (!pick || pick.value <= current + 1e-9) {
+    if (!pick || (!complete && pick.value <= current + 1e-9)) {
       stage++;
       continue;
     }
@@ -1055,8 +1060,8 @@ function effectRange(model: CoreModel, measure: Measure, index: number) {
  *
  * 还没到甜点时（上行）：先不加措施，只把已启用措施的参数加码——每一步把提升最大的那个参数
  * 往理想极限再推 10%，直到到达甜点；最后一步按需要的幅度截断，再往更严的方向取整到好读的刻度。
- * 参数不会一路推到“耗时为 0”这样的理想极限：每个参数最多在计划值的基础上再走完
- * “计划值到理想极限”这段的 stretch 比例（默认一半）；在方案里但标了“参数不改进”的措施不动。
+ * 参数不会一路推到“耗时为 0”这样的理想极限：措施写了“最多做到多少”（effect.cap）的按它来，
+ * 没写的最多在计划值的基础上再走完“计划值到理想极限”这段的 stretch 比例（默认一半）；在方案里但标了“参数不改进”的措施不动。
  * 只调参数到不了时，每一步改在“启用一项措施”和“加码一个参数”里选提升最大的动作；
  * 还到不了，才把没启用的“暂不优化”措施放进候选。options.tuneOnly 为真时只走第一种。
  *
@@ -1118,13 +1123,23 @@ export function sweetRoute(
             }
           : m,
       ),
-    // 每个参数的加码上限：在计划值的基础上，最多再走完“计划值到理想极限”这段的 stretch 比例
+    // 每个参数的加码上限：措施自己写了“最多做到多少”的按它来（stretch 为 0 即不加码时除外）；
+    // 没写的在计划值的基础上，最多再走完“计划值到理想极限”这段的 stretch 比例
     caps = new Map(
       model.measures.map((m) => [
         m.id,
-        m.effects.map((_, i) => {
-          if (!ranges.get(m.id)![i]) return 0;
+        m.effects.map((effect, i) => {
+          const range = ranges.get(m.id)![i];
+          if (!range) return 0;
           const planned = degreeOf(m, i);
+          if (effect.cap !== undefined && stretch > 0)
+            return Math.max(
+              planned,
+              Math.min(
+                1,
+                (effect.cap - range.start) / (range.limit - range.start),
+              ),
+            );
           return planned + stretch * (1 - planned);
         }),
       ]),
@@ -1153,17 +1168,22 @@ export function sweetRoute(
       stricter = range.limit > range.start ? 1 : -1,
       hours = effect.param.endsWith("ours"),
       step =
-        effect.op === "reduce" || !(hours || effect.param === "fit")
-          ? 0.005
-          : hours
-            ? value >= 1
-              ? 0.25
-              : value >= 1 / 6
-                ? 1 / 60
-                : 5 / 3600
-            : value >= 10
-              ? 1
-              : 0.1,
+        effect.op === "reduce" && value < 0.9
+          ? 0.05
+          : effect.op === "reduce" || !(hours || effect.param === "fit")
+            ? // 公共开销这类本身就很小的比例：按万分之零点五取整，否则一步就取到了上限
+              value < 0.01
+              ? 0.00005
+              : 0.005
+            : hours
+              ? value >= 1
+                ? 0.25
+                : value >= 1 / 6
+                  ? 1 / 60
+                  : 5 / 3600
+              : value >= 10
+                ? 1
+                : 0.1,
       rounded =
         (stricter > 0
           ? Math.ceil(value / step - 1e-9)

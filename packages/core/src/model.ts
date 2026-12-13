@@ -290,6 +290,11 @@ export const effectSchema = z
      */
     op: z.enum(["reduce", "set", "add", "subtract"]),
     value: z.number().finite().min(0).max(1e7),
+    /**
+     * 这个参数实际最多能做到多少（与 value 同一口径）：推荐和甜点路线加码时不越过它。
+     * 不填时按“计划值到理想极限”的一个比例估上限。
+     */
+    cap: z.number().finite().min(0).max(1e7).optional(),
   })
   .strict()
   .superRefine((effect, ctx) => {

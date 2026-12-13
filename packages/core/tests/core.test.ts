@@ -845,11 +845,11 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     expect(rec.add).toEqual([]);
     expect(rec.held).toEqual([]);
     expect(rec.tune.map((m) => [m.kind, m.id, m.param, m.from, m.to])).toEqual([
-      ["tighten", "sdc-detection", "coverage", 0.95, 0.975],
-      ["tighten", "online-screen", "fit", 0.1, 0.5],
+      ["tighten", "sdc-detection", "coverage", 0.95, 0.99],
+      ["tighten", "online-screen", "fit", 0.1, 0.2],
     ]);
     expect(rec.availability).toBeGreaterThanOrEqual(model.scenario.target);
-    expect(rec.availability).toBeCloseTo(0.9514, 3);
+    expect(rec.availability).toBeCloseTo(0.9507, 3);
     expect(rec.tune.reduce((sum, m) => sum + m.gain, 0)).toBeCloseTo(
       rec.availability - result.design.system.availability,
       9,
@@ -865,8 +865,8 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     ).toEqual(process.effects);
     expect(after.recommendation.kind).toBe("met");
     expect(after.design.system.availability).toBeCloseTo(rec.availability, 12);
-    expect(after.design.system.mtbfHours * 60).toBeCloseTo(70.2, 1);
-    expect(after.design.system.mttrHours * 60).toBeCloseTo(3.52, 2);
+    expect(after.design.system.mtbfHours * 60).toBeCloseTo(52.81, 1);
+    expect(after.design.system.mttrHours * 60).toBeCloseTo(2.69, 2);
     // 设计后剩余损失最大的是静默故障漏检后的发现时间，其次是进程重调度
     const stages = loadByStage(result.design);
     expect(stages.slice(0, 2).map((stage) => stage.id)).toEqual([
@@ -1447,7 +1447,7 @@ describe("模型校验与早期模型", () => {
       id: "sdc-detection",
       param: "coverage",
       from: 0.95,
-      to: 0.975,
+      to: 0.99,
     });
     // 标了“参数不改进”的进程重调度不动
     expect(up.moves.map((m) => m.id)).not.toContain("fast-recover");
@@ -1462,7 +1462,12 @@ describe("模型校验与早期模型", () => {
     expect(
       analyze({ ...model, measures: up.measures }).design.system.availability,
     ).toBeCloseTo(up.availability, 9);
-    // 加码有上限：默认最多走完“计划值到理想极限”的一半，检出率 95% 最多到 97.5%
+    // 加码有上限：措施写了“最多做到多少”的按它来（检出率最多 99%，在线压测最多 30%）；
+    // 没写的默认最多走完“计划值到理想极限”的一半
+    expect(up.moves.find((m) => m.id === "online-screen")!.to).toBeCloseTo(
+      0.3,
+      12,
+    );
     for (const move of up.moves.filter((m) => m.op === "reduce"))
       expect(move.to!, move.id).toBeLessThanOrEqual(
         move.from! + (1 - move.from!) / 2 + 1e-12,
@@ -1471,8 +1476,8 @@ describe("模型校验与早期模型", () => {
     const tuned = sweetRoute(model, 0, { tuneOnly: true });
     expect(tuned.reached).toBe(true);
     expect(tuned.moves.map((m) => [m.id, m.to])).toEqual([
-      ["sdc-detection", 0.975],
-      ["online-screen", 0.5],
+      ["sdc-detection", 0.99],
+      ["online-screen", 0.2],
     ]);
     expect(tuned.measures.filter((m) => m.enabled)).toHaveLength(10);
     // 不允许加码时只能靠措施库的计划值：补两项措施到 96%

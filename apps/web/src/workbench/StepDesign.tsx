@@ -263,7 +263,9 @@ export default function StepDesign() {
                 ))}
               </ul>
               <p>
-                只动已启用措施的参数，每个参数最多在计划值上再走完“计划值到理想极限”的一半
+                只动已启用措施的参数，每个参数不越过措施里写的“最多做到”（如静默故障检出率最多
+                99%、在线压测最多
+                30%）；没写上限的最多在计划值上再走完“计划值到理想极限”的一半
                 {locked.length > 0 &&
                   `；${locked.map((m) => m.name).join("、")}标了“参数不改进”，不动`}
                 。加码后的取值超出了原计划，采纳前要确认技术上做得到；也可以在下面逐项改成别的组合。
@@ -466,8 +468,8 @@ export default function StepDesign() {
         </aside>
       </div>
 
-      <BenefitSection />
       <PathSection />
+      <BenefitSection />
       <StageValueSection />
       <InteractionSection />
       <SweetSection />
@@ -869,11 +871,18 @@ function BenefitSection() {
 function PathSection() {
   const { model, analysis, update } = useWorkbench(),
     tooltip = useTooltip(),
-    [all, setAll] = useState(false),
     // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR）
     [order, setOrder] = useState<PathOrder>("layer");
+  // 只排已启用的措施，和上面打开的机制一一对应；没有提升的也列出来
   const path = useMemo(
-    () => priorityPath(model, 30, undefined, order),
+    () =>
+      priorityPath(
+        model,
+        60,
+        new Set(model.measures.filter((m) => m.enabled).map((m) => m.id)),
+        order,
+        true,
+      ),
     [model, order],
   );
   // 两段各自的起止：组件级措施做完时的 MTBF、单次损失和可用度，以及全部做完时的
@@ -896,16 +905,6 @@ function PathSection() {
   if (!count) return null;
   const last = path.steps[count - 1],
     staged = order === "layer",
-    // 主要步骤：达标之前的每一步、提升不小于 0.5 个百分点的步骤；分两段时组件级措施全部列出
-    major = path.steps.filter(
-      (step, index) =>
-        all ||
-        step.gain >= 0.005 ||
-        (reached !== null && index < reached) ||
-        (staged && layerOf(step.category) === "component"),
-    ),
-    minor = path.steps.filter((step) => !major.includes(step)),
-    minorGain = minor.reduce((sum, step) => sum + step.gain, 0),
     top = path.steps.slice(0, Math.min(3, count)),
     topGain = top[top.length - 1].availability - path.base,
     total = last.availability - path.base,
@@ -966,7 +965,7 @@ function PathSection() {
             </button>
           ))}
         </div>
-        {reached !== null && (
+        {reached !== null && reached < count && (
           <button className="rw-button" onClick={() => adopt(reached)}>
             只启用前 {reached} 项
           </button>
@@ -988,28 +987,29 @@ function PathSection() {
         </p>
       )}
       <p className="rw-lead">
-        从现状 {percent(path.base)} 出发，
+        这里排的就是上面已启用的 {count} 项措施。从现状 {percent(path.base)}{" "}
+        出发，
         {staged
           ? "每一段内每一步加入“在已选措施基础上提升最大”的一项。"
           : "每一步加入“在已选措施基础上提升最大”的一项。"}
         前 {top.length} 项（
         {top.map((s) => s.name).join("、")}）合计 <b>{points(topGain)}</b>
-        ，占全部可得提升的 {percent(topGain / Math.max(total, 1e-9), 0)}
+        ，占这组措施全部提升的 {percent(topGain / Math.max(total, 1e-9), 0)}
         ——这几项是必须做的。
         {reached === null ? (
           <>
             {" "}
-            有提升的 {count} 项全部做完到 <b>{percent(last.availability)}</b>
+            {count} 项全部做完到 <b>{percent(last.availability)}</b>
             ，距目标 {percent(target)} 还差{" "}
             <b>{((target - last.availability) * 100).toFixed(2)} pp</b>
-            ，需要加码参数或新增措施。
+            ，差的部分见页面顶部的建议（先调参数，不够再加措施）。
           </>
         ) : (
           <>
             {" "}
             做到第 <b>{reached}</b> 项达标（
             {percent(path.steps[reached - 1].availability)}），全部 {count}{" "}
-            项做完的上限是 <b>{percent(last.availability)}</b>。
+            项做完到 <b>{percent(last.availability)}</b>。
           </>
         )}
       </p>
@@ -1059,9 +1059,9 @@ function PathSection() {
             {percent(path.base)}
           </span>
         </div>
-        {major.map((step) => {
-          const index = path.steps.indexOf(step),
-            before = step.availability - step.gain,
+        {path.steps.map((step, index) => {
+          const before = step.availability - step.gain,
+            flat = Math.abs(step.gain) < 5e-6,
             after = reached !== null && index >= reached,
             shifted =
               step.partner && Math.abs(step.gain - step.standalone) >= 0.005;
@@ -1120,9 +1120,14 @@ function PathSection() {
                     {layerOf(step.category) === "component"
                       ? "组件级"
                       : "系统级 · " + measureCategoryNames[step.category]}
-                    {" · "}
-                    {step.enabled ? "已启用" : "候选，未启用"}
                   </small>
+                  {flat && (
+                    <small className="rw-path-note">
+                      {model.measures.find((m) => m.id === step.id)?.hold
+                        ? "现状已具备，参数不改进：留在方案里，不带来新的提升"
+                        : "排在这一步没有带来提升"}
+                    </small>
+                  )}
                   {shifted && (
                     <small className="rw-path-note">
                       {step.partner!.kind === "overlap"
@@ -1135,8 +1140,8 @@ function PathSection() {
                   <i
                     className={"rw-path-bar is-" + layerTone(step.category)}
                     style={{
-                      left: before * 100 + "%",
-                      width: `max(3px, ${step.gain * 100}%)`,
+                      left: Math.min(before, step.availability) * 100 + "%",
+                      width: `max(3px, ${Math.abs(step.gain) * 100}%)`,
                     }}
                   />,
                   {
@@ -1182,48 +1187,19 @@ function PathSection() {
             </Fragment>
           );
         })}
-        {minor.length > 0 && (
-          <div className="rw-path-row is-rest" role="row">
-            <span role="cell" className="is-num">
-              {count - minor.length + 1}–{count}
-            </span>
-            <span role="rowheader" className="rw-path-name">
-              <b>其余 {minor.length} 项</b>
-              <small>
-                每项不到 +0.50 pp：{minor.map((s) => s.name).join("、")}
-              </small>
-            </span>
-            {track(
-              <i
-                className="rw-path-bar is-rest"
-                style={{
-                  left: (last.availability - minorGain) * 100 + "%",
-                  width: `max(3px, ${minorGain * 100}%)`,
-                }}
-              />,
-            )}
-            <span role="cell" className="is-num is-strong">
-              {points(minorGain)}
-            </span>
-            <span role="cell" className="is-num">
-              {percent(last.availability)}
-            </span>
-          </div>
-        )}
       </div>
-      {(minor.length > 0 || all) && (
-        <button className="rw-more" onClick={() => setAll(!all)}>
-          <ChevronDown size={15} aria-hidden />
-          {all ? "收起小项" : `逐项显示全部 ${count} 步`}
-        </button>
-      )}
-      {path.held.length > 0 && (
+      {model.measures.some((m) => !m.enabled) && (
         <p className="rw-hint">
-          标为“暂不优化”的{" "}
-          {path.held
-            .map((id) => model.measures.find((m) => m.id === id)?.name ?? id)
-            .join("、")}{" "}
-          不参与排序。
+          没启用的措施不在这条路径里
+          {path.held.length > 0 &&
+            "（其中标为“暂不优化”的：" +
+              path.held
+                .map(
+                  (id) => model.measures.find((m) => m.id === id)?.name ?? id,
+                )
+                .join("、") +
+              "）"}
+          ；它们各自值多少见下面“各措施值多少”。
         </p>
       )}
       <div className="rw-explain is-inline rw-path-explain">
@@ -1250,7 +1226,7 @@ function PathSection() {
           )}
         </p>
         <p>
-          排优先级看这里的顺序和增量；讲“这组措施里每一项功劳多大”看分摊值。这条路径是逐步选取的结果，数量最少的达标组合见页面顶部的建议。
+          排优先级看这里的顺序和增量；讲“这组措施里每一项功劳多大”看分摊值。还没达标时差的部分怎么补，见页面顶部的建议。
         </p>
       </div>
       {tooltip.node}
@@ -1835,7 +1811,9 @@ function SweetSection() {
             <label className="rw-inline-field">
               <span>
                 参数加码上限
-                <small>计划值到理想极限之间最多再走多少</small>
+                <small>
+                  计划值到理想极限之间最多再走多少；措施里写了“最多做到”的按它来
+                </small>
               </span>
               <select
                 aria-label="参数加码上限"
@@ -2382,6 +2360,8 @@ function MeasureCard({
               label = `${measure.name} · ${measureParamNames[effect.param]}`,
               commit = (value: number) =>
                 patch((m) => void (m.effects[index].value = value)),
+              commitCap = (value: number) =>
+                patch((m) => void (m.effects[index].cap = value)),
               same =
                 effect.op === "set" &&
                 base !== null &&
@@ -2448,6 +2428,31 @@ function MeasureCard({
                       value={effect.value}
                       onCommit={commit}
                     />
+                  )}
+                  {effect.cap !== undefined && (
+                    <span className="rw-effect-cap">
+                      最多做到
+                      {effect.op === "reduce" ? (
+                        <NumberField
+                          label={label + "的上限"}
+                          value={effect.cap}
+                          factor={100}
+                          min={0}
+                          max={1}
+                          digits={3}
+                          suffix="%"
+                          width={90}
+                          onCommit={commitCap}
+                        />
+                      ) : (
+                        <ParamField
+                          param={effect.param}
+                          label={label + "的上限"}
+                          value={effect.cap}
+                          onCommit={commitCap}
+                        />
+                      )}
+                    </span>
                   )}
                   {same ? (
                     <span className="rw-effect-to">与改进前一致</span>

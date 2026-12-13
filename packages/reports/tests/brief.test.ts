@@ -37,7 +37,7 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     expect(texts).toContain("待运行独立验证");
     // 一轮推荐不加机制、只调参数：结论页和路线页都写明调哪两个参数、调到多少
     expect(texts).toContain(
-      "不用再加机制，调整 2 个参数可达 95.14%：静默故障在线检测检出率 95% → 97.5%；在线压测增强与筛查故障率 降低 10% → 降低 50%。",
+      "不用再加机制，调整 2 个参数可达 95.07%：静默故障在线检测检出率 95% → 99%；在线压测增强与筛查故障率 降低 10% → 降低 20%。",
     );
     expect(brief.slides[2].title).toBe(
       "路线：当前方案到 91.0%，不加机制、调整 2 个参数可达标",
@@ -82,19 +82,19 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     const model = reachingModel(),
       analysis = analyze(model),
       brief = buildBrief("达标方案", model, analysis, null);
-    expect(analysis.design.system.availability).toBeCloseTo(0.9514, 3);
+    expect(analysis.design.system.availability).toBeCloseTo(0.9507, 3);
     expect(analysis.recommendation.kind).toBe("met");
     expect(brief.slides[1].title).toBe(
       "结论：10 项措施可把可用度从 48.8% 提到 95.1%，达到目标",
     );
     expect(brief.slides[2].title).toMatch(
-      /^关键立项点：“Hi-One 下一代光模块”的故障率不超过 \d+ FIT$/,
+      /^关键立项点：“静默故障在线检测”的检出率不低于 \d+(\.\d)?%$/,
     );
     // 组合收益瀑布的终点就是方案的可用度
     const combined = brief.slides.find((slide) =>
       slide.title.startsWith("组合收益"),
     )!;
-    expect(combined.title).toMatch(/逐项叠加到 95\.14%$/);
+    expect(combined.title).toMatch(/逐项叠加到 95\.07%$/);
     // 补措施的达标方案：路线页按证据状态分步，已立项的 10 项不够，补上设计假设的 2 项后达标
     const added = addedModel(),
       addedBrief = buildBrief("补措施", added, analyze(added), null);
@@ -111,7 +111,7 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     );
     const html = briefHtml(brief);
     expect(html.match(/class="b-slide"/g)).toHaveLength(brief.slides.length);
-    expect(html).toContain("95.14%");
+    expect(html).toContain("95.07%");
     const pptx = await briefPptx(brief),
       zip = await JSZip.loadAsync(
         (await pptx.write({ outputType: "nodebuffer" })) as Buffer,
