@@ -142,3 +142,9 @@ export const session = {
     }
   },
 };
+
+/** 评估窗口的写法：168 小时写成“1 周”，其余折算成周数。 */
+export const windowText = (hours: number) =>
+  Math.abs(hours - 168) < 1e-9
+    ? "1 周，168 小时"
+    : `${hours} 小时，约 ${Number((hours / 168).toFixed(2))} 周`;

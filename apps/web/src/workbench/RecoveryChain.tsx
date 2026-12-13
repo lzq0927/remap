@@ -1198,7 +1198,7 @@ export function ComputationTrace({
               system.reserve > 0 ? "③ 预留与开销" : "③ 公共开销",
               `${hours(model.scenario.hours / (1 + system.load))} × ${percent(system.overhead)} = ${hours(system.overheadLossHours)}`,
               system.reserve > 0
-                ? `与故障无关的固定损耗：1 − (1 − 冗余预留 ${percent(system.reserve)}) × (1 − 公共开销) = ${percent(system.overhead)}`
+                ? `与故障无关的固定损耗：1 − (1 − 备卡冗余 ${percent(system.reserve)}) × (1 − 公共开销) = ${percent(system.overhead)}`
                 : "运行时间里用于保存检查点等的固定损耗",
             ],
             [

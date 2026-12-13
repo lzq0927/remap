@@ -2,7 +2,6 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   Lightbulb,
-  Network,
   Pencil,
   Plus,
   Timer,
@@ -49,10 +48,8 @@ import {
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import { usageText } from "./StepAssess";
-import ArchitectureDiagram from "./ArchitectureDiagram";
 import MeasureDialog from "./MeasureDialog";
 import MeasureScaleCharts from "./MeasureScaleCharts";
-import FaultChainComparison from "./FaultChainComparison";
 import RecoveryChain, { ComputationTrace } from "./RecoveryChain";
 import { LineChart, chartInk, chartNeutral, seriesColors } from "./Charts";
 import {
@@ -73,6 +70,7 @@ import {
 } from "./format";
 import {
   Disclosure,
+  Fold,
   DurationField,
   Formula,
   NumberField,
@@ -89,7 +87,7 @@ const layerInfo: Record<
     goal: string;
     hint: string;
     icon: typeof Timer;
-    tone: "mtbf" | "mttr" | "reserve";
+    tone: "mtbf" | "mttr";
     categories: MeasureCategory[];
   }
 > = {
@@ -101,18 +99,11 @@ const layerInfo: Record<
     categories: ["prevent"],
   },
   system: {
-    goal: "缩短单次损失",
-    hint: "故障发生后让每次损失更小（降低 MTTR）：更快更全地检出，尽量用小粒度的恢复解决，把影响限制在故障域内，少回滚。按恢复链的先后分为四类。",
+    goal: "缩短单次损失、减少备卡冗余",
+    hint: "故障发生后让每次损失更小（降低 MTTR）：更快更全地检出，尽量用小粒度的恢复解决，把影响限制在故障域内，少回滚；再加上缩小降级调度的颗粒度，少留备卡。按恢复链的先后分为五类。",
     icon: Timer,
     tone: "mttr",
-    categories: ["detect", "recover", "contain", "checkpoint"],
-  },
-  tolerant: {
-    goal: "减少冗余预留",
-    hint: "坏一张卡要把它所在的一组卡整组调度出去，为此要预留冗余算力：预留占比 = 降级调度的颗粒度 ÷ 调度域规模。容错组网把颗粒度做小，预留的算力就能还给任务。它不改故障频次，也不改单次损失，改的是可用度公式里“1 − 冗余预留”这一项。",
-    icon: Network,
-    tone: "reserve",
-    categories: ["tolerate"],
+    categories: ["detect", "recover", "contain", "checkpoint", "tolerate"],
   },
 };
 const categoryHints: Record<MeasureCategory, string> = {
@@ -121,7 +112,8 @@ const categoryHints: Record<MeasureCategory, string> = {
   recover: "就地恢复、进程重调度、CKPT 回滚、人工恢复，粒度从小到大",
   contain: "只恢复故障域，其余部分继续运行",
   checkpoint: "缩短回滚重算，降低保存开销",
-  tolerate: "缩小降级调度的颗粒度，少预留冗余算力",
+  tolerate:
+    "缩小降级调度的颗粒度，少留备卡；改的是可用度公式里“1 − 备卡冗余”这一项",
 };
 const layerTone = (category: MeasureCategory) =>
   layerInfo[layerOf(category)].tone;
@@ -165,8 +157,7 @@ export default function StepDesign() {
       model.measures.find((m) => m.id === id)?.name ?? id,
     editingMeasure = model.measures.find((m) => m.id === editing),
     // 早期措施库把阶段节省写成了整段恢复时间，需要显式修正
-    legacyIssues = auditLibraryMeasures(model),
-    [scalesOpen, setScalesOpen] = useState(false);
+    legacyIssues = auditLibraryMeasures(model);
   // 推荐的组合做完之后，剩余故障损失花在了哪个环节：不达标时指出该从哪一级下手
   const residual = useMemo(() => {
     if (recommendation.kind !== "short") return [];
@@ -274,8 +265,8 @@ export default function StepDesign() {
               </ul>
               <p>
                 只动已启用措施的参数，每个参数不越过措施里写的“最多做到”（如静默故障检出率最多
-                99%、在线压测最多
-                30%）；没写上限的最多在计划值上再走完“计划值到理想极限”的一半
+                95%、在线压测最多
+                10%）；没写上限的最多在计划值上再走完“计划值到理想极限”的一半
                 {locked.length > 0 &&
                   `；${locked.map((m) => m.name).join("、")}标了“参数不改进”，不动`}
                 。加码后的取值超出了原计划，采纳前要确认技术上做得到；也可以在下面逐项改成别的组合。
@@ -479,39 +470,34 @@ export default function StepDesign() {
       </div>
 
       <PathSection />
-      <BenefitSection />
-      <StageValueSection />
-      <InteractionSection />
-      <SweetSection />
       <FocusSection />
+      <RecoveryChain compare />
 
+      {/* 以下是展开看的分析：默认折叠，点开才计算和渲染 */}
+      <Fold title="各措施值多少：按计划做到的收益，和做到极限的收益">
+        <BenefitSection />
+      </Fold>
+      <Fold title="恢复链各环节值多少：机制落在哪一环，做到多少才划算">
+        <StageValueSection />
+      </Fold>
+      <Fold title="贡献与相互作用：谁贡献多少，谁和谁重叠">
+        <InteractionSection />
+      </Fold>
+      <Fold title="设计甜点：每个参数做到哪里合适">
+        <SweetSection />
+      </Fold>
       {/* 五个规模下每项措施单独值多少：域级约束研究里默认展开，其余场景按需展开 */}
       {model.requirements ? (
         <MeasureScaleCharts />
       ) : (
-        <details
-          className="rw-disclosure"
-          onToggle={(e) => setScalesOpen(e.currentTarget.open)}
-        >
-          <summary>
-            <ChevronDown size={16} aria-hidden />
-            逐措施跨规模收益：千卡到五十万卡，每项措施单独值多少
-          </summary>
-          <div className="rw-disclosure-body">
-            {scalesOpen && <MeasureScaleCharts />}
-          </div>
-        </details>
+        <Fold title="逐措施跨规模收益：千卡到五十万卡，每项措施单独值多少">
+          <MeasureScaleCharts />
+        </Fold>
       )}
       <ScaleCurves />
-      <RecoveryChain compare />
-      <ComputationTrace views={["design", "baseline"]} />
-      <FaultChainComparison />
-
-      <ArchitectureDiagram
-        views={["design", "baseline"]}
-        title="架构上的设计结果"
-        hint="切换“设计后”与“现状”，对照每个模块离目标还有多远。"
-      />
+      <Fold title="计算过程：从参数到可用度">
+        <ComputationTrace views={["design", "baseline"]} />
+      </Fold>
 
       <Disclosure title="各模块设计前后明细">
         <div className="rw-card-head">
@@ -616,12 +602,11 @@ export default function StepDesign() {
                 <b>组件级高可用</b>
                 作用在第一个因子上：降低器件失效率，对所有后续环节都等比例受益，但只对它针对的器件有效。
                 <b>系统级高可用机制</b>
-                作用在第二个因子上，按恢复链的先后分为四类：检测（多快、多全地发现）、恢复（就地恢复、进程重调度、CKPT
+                作用在第二个因子上，按恢复链的先后分为检测（多快、多全地发现）、恢复（就地恢复、进程重调度、CKPT
                 回滚、人工恢复）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
-                <b>容错组网</b>
-                不在这两个因子里：它减少的是为降级调度预留的冗余算力（降级调度的颗粒度
-                ÷ 调度域规模），这部分和故障次数无关，在可用度公式里是单独的一项
-                A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)。
+                系统级里的<b>备卡冗余</b>
+                一类（容错组网）不在这两个因子里：它缩小降级调度的颗粒度，减少为容错预留的备卡，这部分和故障次数无关，在可用度公式里是单独的一项
+                A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)。
               </p>
             </li>
             <li>
@@ -747,8 +732,6 @@ function BenefitSection() {
           组件级
           <span className="rw-key is-mttr" />
           系统级
-          <span className="rw-key is-reserve" />
-          容错组网
           <span className="rw-key is-headroom" />
           做到极限还能多拿
         </span>
@@ -886,28 +869,28 @@ function BenefitSection() {
 
 /** 组合收益路径：扣除相互重叠后，按收益从大到小逐项叠加，画成瀑布。 */
 type StageState = ReturnType<typeof assess>["system"];
-// 每一段动的是哪个量
-const stageLever: Record<MeasureLayer, string> = {
-  component: "升 MTBF",
-  system: "降 MTTR",
-  tolerant: "减少冗余预留",
-};
-// 每一段改的是哪个量：组件级看 MTBF，系统级看单次等效损失，容错组网看冗余预留
-const stageChange = (segment: {
-  layer: MeasureLayer;
-  from: StageState;
-  to: StageState;
-}) =>
+type Segment = { layer: MeasureLayer; from: StageState; to: StageState };
+const reserveCut = (segment: Segment) =>
+  segment.to.reserve < segment.from.reserve - 1e-9;
+// 每一段动的是哪个量：组件级升 MTBF；系统级降 MTTR，方案里有容错组网时还减少备卡冗余
+const stageLever = (segment: Segment) =>
+  segment.layer === "component"
+    ? "升 MTBF"
+    : reserveCut(segment)
+      ? "降 MTTR、减少备卡冗余"
+      : "降 MTTR";
+const stageChange = (segment: Segment) =>
   segment.layer === "component"
     ? `MTBF ${duration(segment.from.mtbfHours)} → ${duration(segment.to.mtbfHours)}`
-    : segment.layer === "system"
-      ? `单次等效损失 ${duration(segment.from.mttrHours)} → ${duration(segment.to.mttrHours)}`
-      : `冗余预留 ${percent(segment.from.reserve)} → ${percent(segment.to.reserve)}`;
+    : `单次等效损失 ${duration(segment.from.mttrHours)} → ${duration(segment.to.mttrHours)}` +
+      (reserveCut(segment)
+        ? `，备卡冗余 ${percent(segment.from.reserve)} → ${percent(segment.to.reserve)}`
+        : "");
 
 function PathSection() {
   const { model, analysis, update } = useWorkbench(),
     tooltip = useTooltip(),
-    // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR），最后是容错组网（减少冗余预留）
+    // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR、减少备卡冗余）
     [order, setOrder] = useState<PathOrder>("layer");
   // 只排已启用的措施，和上面打开的机制一一对应；没有提升的也列出来
   const path = useMemo(
@@ -921,7 +904,7 @@ function PathSection() {
       ),
     [model, order],
   );
-  // 三段各自的起止：按“组件级 → 系统级 → 容错组网”累计，每段做完时的 MTBF、单次损失、冗余预留和可用度
+  // 两段各自的起止：按“组件级 → 系统级”累计，每段做完时的 MTBF、单次损失、备卡冗余和可用度
   const stages = useMemo(() => {
     const state = (ids: string[]) =>
       assess(model, applyMeasures(model, new Set(ids))).system;
@@ -965,25 +948,25 @@ function PathSection() {
       for (const measure of d.measures)
         measure.enabled = chosen.has(measure.id);
     });
-  const ticks = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  // 横轴不从 0 起：现状以下的那一大段对比较没有帮助，截掉后各步的增量才看得清
+  const lowest = Math.min(path.base, ...path.steps.map((s) => s.availability)),
+    axisMin = Math.max(0, Math.floor((lowest - 0.05) * 10) / 10),
+    at = (value: number) =>
+      (Math.max(0, value - axisMin) / (1 - axisMin)) * 100 + "%",
+    ticks = Array.from({ length: Math.round((1 - axisMin) * 10) + 1 }, (_, i) =>
+      Number((axisMin + i * 0.1).toFixed(1)),
+    ).filter((_, i, all) => all.length <= 6 || i % 2 === 0);
   const track = (bars: ReactNode, props: object = {}) => (
     <span
       className="rw-path-track"
       role="cell"
-      style={{ ["--rw-target" as string]: target * 100 + "%" }}
+      style={{ ["--rw-target" as string]: at(target) }}
       {...props}
     >
       {ticks.map((tick) => (
-        <i
-          key={tick}
-          className="rw-path-grid"
-          style={{ left: tick * 100 + "%" }}
-        />
+        <i key={tick} className="rw-path-grid" style={{ left: at(tick) }} />
       ))}
-      <i
-        className="rw-path-grid is-target"
-        style={{ left: target * 100 + "%" }}
-      />
+      <i className="rw-path-grid is-target" style={{ left: at(target) }} />
       {bars}
     </span>
   );
@@ -994,7 +977,7 @@ function PathSection() {
         <div className="rw-tabs" role="tablist" aria-label="排列顺序">
           {(
             [
-              ["layer", "组件级 → 系统级 → 容错组网"],
+              ["layer", "先组件级，后系统级"],
               ["gain", "按提升大小"],
             ] as const
           ).map(([id, name]) => (
@@ -1073,11 +1056,21 @@ function PathSection() {
           <span role="columnheader">加入的措施</span>
           <span className="rw-path-track is-axis" role="columnheader">
             {ticks.map((tick) => (
-              <i key={tick} style={{ left: tick * 100 + "%" }}>
+              <i
+                key={tick}
+                style={{
+                  left: at(tick),
+                  // 紧挨目标线左边的刻度让位给“目标”标签
+                  visibility:
+                    tick < target && target - tick < 0.12 * (1 - axisMin)
+                      ? "hidden"
+                      : undefined,
+                }}
+              >
                 {percent(tick, 0)}
               </i>
             ))}
-            <i className="is-target" style={{ left: target * 100 + "%" }}>
+            <i className="is-target" style={{ left: at(target) }}>
               目标 {percent(target, 0)}
             </i>
           </span>
@@ -1094,12 +1087,16 @@ function PathSection() {
           </span>
           <span role="rowheader" className="rw-path-name">
             <b>现状</b>
-            <small>不做任何措施</small>
+            <small>
+              不做任何措施
+              {axisMin > 0 &&
+                `；横轴从 ${percent(axisMin, 0)} 起，柱子左端已截断`}
+            </small>
           </span>
           {track(
             <i
-              className="rw-path-bar is-base"
-              style={{ left: 0, width: path.base * 100 + "%" }}
+              className={"rw-path-bar is-base" + (axisMin > 0 ? " is-cut" : "")}
+              style={{ left: 0, width: at(path.base) }}
             />,
           )}
           <span role="cell" className="is-num" />
@@ -1127,8 +1124,8 @@ function PathSection() {
                 <div className="rw-path-row is-stage" role="row">
                   <span role="cell">
                     <b>
-                      第{"一二三"[segmentIndex]}段 · {measureLayerNames[layer]}
-                      （{stageLever[layer]}）
+                      第{"一二"[segmentIndex]}段 · {measureLayerNames[layer]}（
+                      {stageLever(segment)}）
                     </b>
                     　{stageChange(segment)}，可用度{" "}
                     {percent(segment.from.availability)} →{" "}
@@ -1152,8 +1149,7 @@ function PathSection() {
                   <small>
                     {layer === "component"
                       ? "组件级"
-                      : (layer === "system" ? "系统级 · " : "容错组网 · ") +
-                        measureCategoryNames[step.category]}
+                      : "系统级 · " + measureCategoryNames[step.category]}
                   </small>
                   {flat && (
                     <small className="rw-path-note">
@@ -1174,8 +1170,8 @@ function PathSection() {
                   <i
                     className={"rw-path-bar is-" + layerTone(step.category)}
                     style={{
-                      left: Math.min(before, step.availability) * 100 + "%",
-                      width: `max(3px, ${Math.abs(step.gain) * 100}%)`,
+                      left: at(Math.min(before, step.availability)),
+                      width: `max(3px, ${(Math.abs(step.gain) / (1 - axisMin)) * 100}%)`,
                     }}
                   />,
                   {
@@ -1233,7 +1229,7 @@ function PathSection() {
                 )
                 .join("、") +
               "）"}
-          ；它们各自值多少见下面“各措施值多少”。
+          ；它们各自值多少见页面最后折叠的“各措施值多少”。
         </p>
       )}
       <div className="rw-explain is-inline rw-path-explain">
@@ -1480,7 +1476,7 @@ function InteractionSection() {
         ["recover", "恢复"],
         ["contain", "隔离与弹性"],
         ["checkpoint", "检查点"],
-        ["tolerate", "减少冗余预留（容错组网）"],
+        ["tolerate", "备卡冗余"],
       ] as const
     )
       .map(([category, name]) => {
@@ -2989,8 +2985,6 @@ function ContributionChart({ items }: { items: MeasureContribution[] }) {
         {measureLayerNames.component}
         <span className="rw-key is-mttr" />
         {measureLayerNames.system}
-        <span className="rw-key is-reserve" />
-        {measureLayerNames.tolerant}
       </div>
       <ul>
         {sorted.map((item) => {

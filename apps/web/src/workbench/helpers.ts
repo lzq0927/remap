@@ -84,7 +84,7 @@ export function baseValue(
     : null;
 }
 
-/** 改写现状参数：把一组故障模式的某个参数（或公共开销、冗余预留）设为新值。 */
+/** 改写现状参数：把一组故障模式的某个参数（或公共开销、备卡冗余）设为新值。 */
 export function writeBase(
   draft: CoreModel,
   modeIds: string[],
@@ -121,7 +121,7 @@ export const effectText = (effect: MeasureEffect) =>
 export function targetText(model: CoreModel, measure: Measure) {
   if (!measure.modeIds.length)
     return measure.effects.every((e) => e.param === "reserve")
-      ? "冗余预留（降级调度的颗粒度 ÷ 调度域规模）"
+      ? "备卡冗余（降级调度的颗粒度 ÷ 调度域规模）"
       : "公共开销";
   if (measure.modeIds.length === model.modes.length) return "全部故障模式";
   const modules = [

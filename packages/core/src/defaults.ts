@@ -11,16 +11,19 @@ const seconds = (value: number) => value / 3600;
 
 /**
  * 默认场景的来源：
- * - 故障率：用户 2026-11-26 给定，50 万卡现状 MTBF 17 分钟，折合每卡 7059 FIT（593 次/周）。
- *   HBM、NPU 其余部分各 850 FIT（各 71 次/周，用户 2026-12-13 给定）。
- *   光模块由“只改进光模块（做到每卡 50 FIT）后 MTBF 为 36 分钟”反推：3775 FIT（317 次/周），占现状 53.5%。
- *   其余 22.4%（1584 FIT）。AICore 静默故障按“现状每周损失 14 小时”（用户 2026-12-13 给定）反推，
- *   折合静默故障占全部故障 2.0%、其中 AICore 占 85%（原先按 2026-11-12 周度用户场景取 1.4%），计在其余部分里。
- * - 影响范围 0.4：恢复链参数不变时，MTBF 17 分钟对应的可用度不到 50%；用户 2026-12-13 给定现状约 60%，
- *   由此反推一次故障平均只打断全集群 40% 的在跑算力（实际恢复约 19 分钟，折合等效损失约 7.8 分钟）。属反推值，待核实。
- * - 冗余预留：坏一张卡要整组降级调度，为此预留的冗余算力 = 降级调度的颗粒度 ÷ 调度域规模。
- *   现状颗粒度 128 卡、容错组网后 8 卡（用户 2026-12-13 给定）；调度域按 1024 卡计是假设，
- *   由“容错组网提升约 11 个百分点”反推：128/1024 = 12.5% → 8/1024 = 0.78%。
+ * - 故障率（用户 2026-12-13 给定）：光模块现状每周 460 次，每只光模块 500 FIT，折合每卡 5476 FIT（相当于每卡约 11 只）；
+ *   HBM、NPU 其余部分各 850 FIT（各 71 次/周）。三项合计 602 次/周，已高于早先给的“现状 MTBF 17 分钟”（593 次/周），
+ *   两者不能同时成立，这里以分项数据为准。其余中断类故障按“组件级措施做完后 MTBF 51 分钟”反推为每卡 1025 FIT（86 次/周），
+ *   现状合计约 715 次/周，MTBF 约 14 分钟。
+ * - 静默故障：占全部故障 1.4%（用户 2026-12-13 确认，沿用 2026-11-12 周度用户场景），其中 AICore 占 85%，
+ *   折合 AICore 每周约 8.5 次；检出率 90%、漏检后 48 小时才发现，每运行一周约损失 14.8 小时，与用户给的“14 小时/周”相符。
+ *   用户把“xPU 静默故障 14 小时/周 → 0.6 小时/周”列在组件级高可用里：扣掉在线压测的 10%，AICore 压测的消减比例须约 95.5%
+ *   （原先取 60%，靠检出率 99% 补足；现在检出率只做到 95%）。属反推值，待核实。检出率提到 95% 后再减半，到约 0.3 小时/周。
+ * - 亚健康：性能异常（诊断小时级）、网络异常（诊断 10 分钟）两类，不中断任务，性能损耗系数 0.1（用户给定）。
+ *   每周各发生多少次用户没有给，按“亚健康自感知的收益不小（约 1.5 个百分点）”反推，属假设，待核实。
+ * - 影响范围：恢复链参数不变时，一次故障打断全集群算出来的可用度远低于 60%；用户给定现状约 60%，
+ *   由此反推一次故障平均只打断全集群约三分之一的在跑算力。属反推值，待核实。
+ * - 备卡冗余：为容错预留的备卡占比，现状约 13%，容错组网（降级调度的颗粒度 128 卡 → 8 卡）后约 1.8%（用户 2026-12-13 给定）。
  * - 其余部分的模块拆分：按 2026-10-14 基线故障库各对象的相对构成折算，属先验。
  * - 检测与恢复链：2026-11-24 用户给出的现有措施与预计改进（见下方常量）；
  *   中断类故障的检出率按 100% 计（用户 2026-11-26 确认），不设“故障检测”措施。
@@ -28,33 +31,40 @@ const seconds = (value: number) => value / 3600;
  * 所有数值都是可编辑的场景输入，不代表厂商实测器件失效率。
  */
 const REFERENCE_CARDS = 500000;
-/** 全系统 MTBF（小时）折合的每卡 FIT。 */
-const fitAtMtbf = (hours: number) => 1e9 / (hours * REFERENCE_CARDS);
-// 现状 MTBF 17 分钟。
-const TOTAL_FIT = fitAtMtbf(17 / 60);
+/** 全系统每周发生的次数折合的每卡 FIT。 */
+const fitAtWeekly = (events: number) =>
+  (events * 1e9) / (168 * REFERENCE_CARDS);
+// 光模块：现状每周 460 次；每只 500 FIT，折合每卡约 11 只。下一代光模块为每卡合计 50 FIT。
+const OPTICAL_UNIT_FIT = 500;
+const OPTICAL_FIT = fitAtWeekly(460);
+const OPTICAL_NEXT_FIT = 50;
 const HBM_FIT = 850;
 const NPU_FIT = 850;
-// 光模块按每卡等效 FIT 计，不再乘只数。下一代光模块为每卡 50 FIT，
-// 只做这一项后 MTBF 为 36 分钟，由此反推光模块的现状 FIT。
-const OPTICAL_NEXT_FIT = 50;
-const OPTICAL_FIT = TOTAL_FIT - fitAtMtbf(36 / 60) + OPTICAL_NEXT_FIT;
-// 静默故障占全部故障 2.0%：由“AICore 静默故障现状每周损失 14 小时”反推。
-const SDC_SHARE = 0.02;
-const AICORE_SDC_FIT = TOTAL_FIT * SDC_SHARE * 0.85;
-const OTHER_SDC_FIT = TOTAL_FIT * SDC_SHARE * 0.15;
+// 其余中断类故障：由“组件级措施做完后 MTBF 51 分钟”反推。
+const REST_FIT = 1025;
+// 亚健康：性能异常、网络异常每周的次数（假设，由亚健康自感知的收益反推）。
+const PERF_SLOW_FIT = fitAtWeekly(12);
+const NET_SLOW_FIT = fitAtWeekly(6);
+// 静默故障：占全部故障 1.4%，其中 AICore 占 85%（AICore 现状每周约 8.5 次）。
+const SDC_SHARE = 0.014;
+const SDC_FIT =
+  ((OPTICAL_FIT + HBM_FIT + NPU_FIT + REST_FIT + PERF_SLOW_FIT + NET_SLOW_FIT) *
+    SDC_SHARE) /
+  (1 - SDC_SHARE);
+const AICORE_SDC_FIT = SDC_FIT * 0.85;
+const OTHER_SDC_FIT = SDC_FIT * 0.15;
+// AICore 压测对静默故障的消减比例：由“组件级措施做完后 xPU 静默故障每周损失从约 14 小时降到约 0.6 小时”反推。
+const AICORE_SCREEN = 0.955;
 // 一次故障平均影响的在跑算力占比：由现状可用度约 60% 反推。
-const IMPACT = 0.4;
-// 冗余预留 = 降级调度的颗粒度 ÷ 调度域规模。
-const RESERVE_DOMAIN = 1024;
-const RESERVE_UNIT = 128;
-const RESERVE_UNIT_NEXT = 8;
-// 其余部分（约 22.4%），扣除 AICore 静默分支后按基线故障库的相对构成拆到各模块。
-const REST_FIT = TOTAL_FIT - OPTICAL_FIT - HBM_FIT - NPU_FIT - AICORE_SDC_FIT;
+const IMPACT = 0.34;
+// 备卡冗余占比：现状约 13%，容错组网后约 1.8%。
+const RESERVE = 0.13;
+const RESERVE_NEXT = 0.018;
 // 2026-10-14 基线故障库：各对象 FIT 的分组合计，以及其中亚健康的部分。
 const restBasis = {
   iod: { total: 213.03, slow: 0 }, // IO Die / D2D
   fabric: { total: 227.25, slow: 0 }, // 网卡、IO 转换板、L1/L2 互联设备
-  node: { total: 742.99, slow: 13.6 }, // 模组连接、CPU、DDR、SSD
+  node: { total: 742.99, slow: 0 }, // 模组连接、CPU、DDR、SSD
   power: { total: 287.63, slow: 11.09 }, // 柜级供电、液冷与风扇
   management: { total: 138.94, slow: 0 }, // 管理刀片、BMC
   storage: { total: 142.71, slow: 0 },
@@ -145,14 +155,18 @@ const silent = (
   impact: IMPACT,
   evidence,
 });
-// 亚健康不中断任务，性能损耗系数 0.1（影响系数）。检出率 0.8，检出后快照 / 降载 300 秒。
-// 假设（用户未给出）：检出需要 5 分钟；漏检的降速持续 24 小时后才被发现。
+// 亚健康不中断任务，性能损耗系数 0.1（影响系数）。检出率 0.8，检出后快照 / 降载 300 秒（用户给定）。
+// 诊断时间：性能异常现状是小时级（按 2 小时计），网络异常 10 分钟（用户 2026-12-13 给定）。
+// 假设（用户未给出）：没被自动检出的要靠人工巡检或业务侧反馈，按 4 小时后才发现。
 const SLOW_LOSS = 0.1;
+const SLOW_LATE = 4;
 const slow = (
   id: string,
   moduleId: string,
   name: string,
   fit: number,
+  detectHours: number,
+  evidence: string,
 ): FaultMode => ({
   id,
   moduleId,
@@ -160,23 +174,24 @@ const slow = (
   kind: "slow",
   fit,
   coverage: 0.8,
-  detectHours: seconds(300),
-  lateDetectHours: 24,
+  detectHours,
+  lateDetectHours: SLOW_LATE,
   reworkHours: 0,
   ladder: makeLadder({
     replay: { success: 1, hours: seconds(300), rollback: false },
   }),
   impact: SLOW_LOSS,
   evidence:
-    priorSplit +
-    "；用户给定：检出率 0.8、快照 / 降载 300 秒、性能损耗系数 0.1。检出需 5 分钟、漏检持续 24 小时为假设",
+    evidence +
+    "；用户给定：检出率 0.8、快照 / 降载 300 秒、性能损耗系数 0.1。漏检的按 4 小时后才发现为假设",
 });
 
 const userScenario = "2026-11-12 周度用户场景";
-const userRates =
-  "用户 2026-11-26 给定：50 万卡现状 MTBF 17 分钟（每卡 7059 FIT）";
+const userRates = "用户 2026-12-13 给定";
 const priorSplit =
-  "其余约 22.4% 的故障按 2026-10-14 基线故障库相对构成折算，属先验，待实测校准";
+  "其余中断类故障（每卡 1025 FIT，由“组件级措施做完后 MTBF 51 分钟”反推）按 2026-10-14 基线故障库相对构成折算，属先验，待实测校准";
+const slowAssumed =
+  "每周发生的次数用户没有给，按“亚健康自感知的收益不小”反推，属假设，待核实";
 
 // 措施作用范围
 const HARD = [
@@ -192,7 +207,7 @@ const HARD = [
   "software-fault",
 ];
 const SDC = ["aicore-sdc", "other-sdc"];
-const SLOW = ["node-slow", "power-slow"];
+const SLOW = ["node-slow", "net-slow", "power-slow"];
 /** 走“进程重调度 → 弹性恢复 → CKPT 回滚 → 人工”这条恢复链的故障模式。 */
 const CHAINED = [...HARD, ...SDC];
 
@@ -227,8 +242,6 @@ const measure = (
   rationale,
   source: options.source ?? "",
 });
-// 静默故障在线校验占用的算力（反推值，见措施说明）。
-const SDC_CHECK_COST = 0.018;
 const user = {
   enabled: true,
   evidence: "planned" as const,
@@ -244,8 +257,8 @@ export function defaultMeasures(): Measure[] {
       "AICore 静默故障压测",
       "prevent",
       ["aicore-sdc"],
-      [effect("fit", "reduce", 0.6)],
-      "上线前与在网周期压测筛除易产生静默错误的核，AICore 静默故障消减 60%。",
+      [effect("fit", "reduce", AICORE_SCREEN)],
+      "上线前与在网周期压测筛除易产生静默错误的核，AICore 静默故障消减约 95.5%。消减比例由用户给的“组件级措施做完后，xPU 静默故障每周损失从约 14 小时降到约 0.6 小时”反推（其中在线压测另减 10%），待核实。",
       user,
     ),
     measure(
@@ -254,7 +267,7 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["hbm-uce"],
       [effect("fit", "reduce", 0.6)],
-      "新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（每卡 850 FIT → 340 FIT，71 次/周 → 29 次/周）。",
+      "新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（每卡 850 FIT → 340 FIT，71 次/周 → 29 次/周；再叠加在线压测的 10%，约 26 次/周）。",
       user,
     ),
     measure(
@@ -263,17 +276,17 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["optical-fault"],
       [effect("fit", "set", OPTICAL_NEXT_FIT)],
-      `下一代光模块把光模块的每卡等效失效率降到 ${OPTICAL_NEXT_FIT} FIT（现状 ${OPTICAL_FIT.toFixed(0)} FIT，下降 ${((1 - OPTICAL_NEXT_FIT / OPTICAL_FIT) * 100).toFixed(1)}%）；只做这一项，MTBF 从 17 分钟提高到 36 分钟。`,
+      `现状每只光模块 ${OPTICAL_UNIT_FIT} FIT，每卡折合约 ${(OPTICAL_FIT / OPTICAL_UNIT_FIT).toFixed(0)} 只、${OPTICAL_FIT.toFixed(0)} FIT，全集群每周 460 次；下一代光模块把每卡合计降到 ${OPTICAL_NEXT_FIT} FIT（每周 4.2 次，下降 ${((1 - OPTICAL_NEXT_FIT / OPTICAL_FIT) * 100).toFixed(1)}%）。`,
       user,
     ),
     measure(
       "online-screen",
       "在线压测增强与筛查",
       "prevent",
-      ["node-fault", "npu-fault", "aicore-sdc"],
-      [effect("fit", "reduce", 0.3, 0.4)],
-      "运行中周期压测并筛除异常资源，对 CPU、DDR、SSD、NPU 模组和 AICore，失效率消减 30%（HBM 的改进记在新纠错技术上，不重复计）；压测能筛掉的比例有限，加码上限按 40% 计（做不到 50%）。30% 由“组件级措施把 MTBF 从 17 分钟提到 51 分钟”反推，待核实。压测占用的时间未计入。",
-      { ...user, source: "用户方案（2026-12-13）" },
+      ["node-fault", "npu-fault", "hbm-uce", "aicore-sdc"],
+      [effect("fit", "reduce", 0.1, 0.1)],
+      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组（含 HBM、AICore），失效率消减 10%；在线压测只能做到 10%，推荐和甜点路线不再往上加码。压测占用的时间未计入。",
+      user,
     ),
     measure(
       "memory-predict",
@@ -309,21 +322,18 @@ export function defaultMeasures(): Measure[] {
       "静默故障在线检测",
       "detect",
       SDC,
-      [
-        effect("coverage", "set", 0.99, 0.99),
-        effect("overhead", "add", SDC_CHECK_COST),
-      ],
-      "针对静默类故障：检出率从 90% 提到 99%，检测时间保持 10 秒；漏检分支只剩十分之一（AICore 静默故障每周损失 14 小时 → 约 0.6 小时）。在线校验占用算力按 1.8% 计：按 MTBF 51 分钟、单次等效损失约 1 分钟算时间可用度约 98%，要落在 95% 还有约 2 个百分点与故障无关的损耗，这里记为在线校验的开销，属反推值，待核实。",
-      { ...user, source: "用户方案（2026-12-13）" },
+      [effect("coverage", "set", 0.95, 0.95)],
+      "针对静默类故障：检出率从 90% 提到 95%，检测时间保持 10 秒；漏检的要到 48 小时后才被发现，漏检分支减半。检出率做到 95% 为止，推荐和甜点路线不再往上加码。",
+      user,
     ),
     measure(
       "slow-detect",
-      "亚健康检测",
+      "亚健康自感知",
       "detect",
       SLOW,
-      [effect("coverage", "set", 0.9)],
-      "针对亚健康类故障：检出率从 0.8 提到 0.9；检出后快照 / 降载 300 秒，性能损耗系数 0.1。需要区分真实亚健康与负载变化。",
-      user,
+      [effect("coverage", "set", 0.9), effect("detectHours", "reduce", 0.97)],
+      "针对亚健康类故障，整体算一项：检出率从 0.8 提到 0.9；诊断时间缩短 97%——性能异常诊断从小时级（2 小时）缩到分钟级（约 4 分钟），网络异常诊断从 10 分钟缩到秒级（约 18 秒）。检出后快照 / 降载 300 秒，性能损耗系数 0.1。需要区分真实亚健康与负载变化。",
+      { ...user, source: "用户方案（2026-12-13）" },
     ),
     measure(
       "sdc-abft",
@@ -556,22 +566,15 @@ export function defaultMeasures(): Measure[] {
       user,
     ),
 
-    // ---------- 容错组网：减少冗余预留 ----------
+    // ---------- 系统级：备卡冗余 ----------
     measure(
       "tolerant-fabric",
       "容错组网",
       "tolerate",
       [],
-      // 颗粒度做到 8 卡就是方案的终点：推荐和甜点路线不再往下加码
-      [
-        effect(
-          "reserve",
-          "set",
-          RESERVE_UNIT_NEXT / RESERVE_DOMAIN,
-          RESERVE_UNIT_NEXT / RESERVE_DOMAIN,
-        ),
-      ],
-      `缩小降级调度的颗粒度：原来坏一张卡要把所在的 ${RESERVE_UNIT} 张卡整组调度出去，容错组网后只调度 ${RESERVE_UNIT_NEXT} 张。为容错预留的冗余算力 = 颗粒度 ÷ 调度域规模，按 ${RESERVE_DOMAIN} 卡的调度域计，从 ${RESERVE_UNIT}/${RESERVE_DOMAIN} = 12.5% 降到 ${RESERVE_UNIT_NEXT}/${RESERVE_DOMAIN} = 0.78%。颗粒度 128 → 8 为用户给定；调度域 ${RESERVE_DOMAIN} 卡是假设，由“容错组网提升约 11 个百分点”反推，待核实。`,
+      // 做到 1.8% 就是方案的终点：推荐和甜点路线不再往下加码
+      [effect("reserve", "set", RESERVE_NEXT, RESERVE_NEXT)],
+      `缩小降级调度的颗粒度：原来坏一张卡要把所在的 128 张卡整组调度出去，容错组网后只调度 8 张，为容错预留的备卡随之减少，备卡冗余占比从约 ${(RESERVE * 100).toFixed(0)}% 降到约 ${(RESERVE_NEXT * 100).toFixed(1)}%。这部分算力与故障多少无关，直接乘在可用度上。`,
       { ...user, source: "用户方案（2026-12-13）" },
     ),
   ];
@@ -615,9 +618,10 @@ export function defaultCoreModel(): CoreModel {
       ],
       // CKPT 保存：每 10 分钟阻塞 4 秒。
       overhead: CKPT_BLOCK / (CKPT_INTERVAL + CKPT_BLOCK),
-      // 冗余预留：降级调度颗粒度 128 卡 ÷ 调度域 1024 卡 = 12.5%。
-      reserve: RESERVE_UNIT / RESERVE_DOMAIN,
-      passRatio: 0.9,
+      // 备卡冗余占比：现状约 13%。
+      reserve: RESERVE,
+      // 用户 2026-12-13 给定：单个窗口的达标比例要求 80%。
+      passRatio: 0.8,
     },
     groups: [
       { id: "compute", name: "计算" },
@@ -649,7 +653,7 @@ export function defaultCoreModel(): CoreModel {
         "optical",
         "network",
         "光模块",
-        "按每卡等效 FIT 计（占现状故障 53.5%，每卡 3775 FIT，相当于每卡约 7.5 只 500 FIT 的光模块），不再乘光模块只数",
+        "按每卡等效 FIT 计（每只 500 FIT，每卡约 11 只，合计 5476 FIT，全集群每周 460 次），不再乘光模块只数",
         { anchor: "optical" },
       ),
       module(
@@ -666,7 +670,7 @@ export function defaultCoreModel(): CoreModel {
         "facility",
         "机房供配电",
         "市电、变配电、UPS。一次中断全集群停机数小时，目标单独指定，不参与按权重分配",
-        { scaling: "fixed", fixedTarget: 0.99999 },
+        { scaling: "fixed", fixedTarget: 0.9999 },
       ),
       module("management", "facility", "管理面", "管理刀片、BMC"),
       module("software", "software", "软件与未归因", "调度、框架及未归因故障"),
@@ -678,38 +682,39 @@ export function defaultCoreModel(): CoreModel {
         "静默数据错误",
         AICORE_SDC_FIT,
         userScenario +
-          "：AICore 占静默故障 85%；检出率 90%，漏检后 48 小时才发现。用户 2026-12-13 给定现状每周损失 14 小时，由此反推静默故障占全部故障 2.0%",
+          "：静默故障占全部故障 1.4%，AICore 占其中 85%（约 8.5 次/周）；检出率 90%，漏检后 48 小时才发现，每运行一周约损失 14.8 小时",
       ),
       hard(
         "npu-fault",
         "npu",
         "运行中断",
         NPU_FIT,
-        userRates + "；NPU 其余部分 850 FIT（用户 2026-12-13 给定）",
+        userRates + "：NPU 其余部分 850 FIT，71 次/周",
       ),
       hard(
         "hbm-uce",
         "hbm",
         "不可纠正错误",
         HBM_FIT,
-        userRates + "；HBM 850 FIT，71 次/周（用户 2026-12-13 给定）",
+        userRates + "：HBM 850 FIT，71 次/周",
       ),
-      hard(
-        "node-fault",
+      hard("node-fault", "node", "节点与板级中断", rest("node"), priorSplit),
+      slow(
+        "node-slow",
         "node",
-        "节点与板级中断",
-        rest("node") - restSlow("node"),
-        priorSplit,
+        "性能异常降速",
+        PERF_SLOW_FIT,
+        seconds(7200),
+        "性能异常（降频、慢节点拖慢作业）：现状诊断是小时级，按 2 小时计。" +
+          slowAssumed,
       ),
-      slow("node-slow", "node", "节点亚健康降速", restSlow("node")),
       hard("iod-fault", "iod-l1", "IO Die 通路失效", rest("iod"), priorSplit),
       hard(
         "optical-fault",
         "optical",
         "光模块失效",
         OPTICAL_FIT,
-        userRates +
-          "；只改进光模块（做到每卡 50 FIT）后 MTBF 为 36 分钟，反推现状 3775 FIT，占 53.5%",
+        userRates + "：现状每周 460 次，每只光模块 500 FIT，折合每卡 5476 FIT",
       ),
       hard(
         "fabric-fault",
@@ -717,6 +722,14 @@ export function defaultCoreModel(): CoreModel {
         "互联设备与网卡中断",
         rest("fabric"),
         priorSplit,
+      ),
+      slow(
+        "net-slow",
+        "l2-fabric",
+        "网络异常降速",
+        NET_SLOW_FIT,
+        seconds(600),
+        "网络异常（丢包、抖动、链路降速）：现状诊断要 10 分钟。" + slowAssumed,
       ),
       hard(
         "storage-fault",
@@ -732,14 +745,21 @@ export function defaultCoreModel(): CoreModel {
         rest("power") - restSlow("power"),
         priorSplit,
       ),
-      slow("power-slow", "power", "散热异常降频", restSlow("power")),
+      slow(
+        "power-slow",
+        "power",
+        "散热异常降频",
+        restSlow("power"),
+        seconds(300),
+        priorSplit + "；检出需 5 分钟为假设",
+      ),
       {
         id: "site-power-outage",
         moduleId: "site-power",
         name: "机房级供电中断",
         kind: "hard",
-        // 示例假设：5 年一遇。FIT 按“一个机房一套供配电”计，不随卡数变化。
-        fit: 1e9 / (5 * 8760),
+        // 示例假设：10 年一遇。FIT 按“一个机房一套供配电”计，不随卡数变化。
+        fit: 1e9 / (10 * 8760),
         coverage: 1,
         detectHours: 0,
         lateDetectHours: 0,
@@ -748,7 +768,7 @@ export function defaultCoreModel(): CoreModel {
         ladder: makeLadder({ manual: { success: 1, hours: MANUAL } }),
         impact: 1,
         evidence:
-          "示例假设：5 年一遇、人工恢复 4 小时。请替换为机房供配电的实际运行记录",
+          "示例假设：10 年一遇、人工恢复 4 小时。请替换为机房供配电的实际运行记录",
       },
       hard(
         "management-fault",
@@ -761,8 +781,8 @@ export function defaultCoreModel(): CoreModel {
         "software-fault",
         "software",
         "软件与未归因中断",
-        rest("software") - OTHER_SDC_FIT,
-        priorSplit + "；已扣除非 AICore 静默分支",
+        rest("software"),
+        priorSplit,
       ),
       silent(
         "other-sdc",
@@ -773,8 +793,12 @@ export function defaultCoreModel(): CoreModel {
       ),
     ],
     measures: defaultMeasures(),
-    allocation: { method: "agree", complexityBasis: "fit", customWeights: {} },
+    allocation: {
+      method: "achievable",
+      complexityBasis: "fit",
+      customWeights: {},
+    },
     source:
-      "故障率按用户 2026-11-26 给定的现状 MTBF 17 分钟（50 万卡，每卡 7059 FIT）及 HBM 15%、NPU 其他模块 15% 的占比设定，光模块由“改进后 MTBF 36 分钟”反推为 53.5%，其余模块拆分取自现有基线故障库，属先验。恢复链取自 2026-11-24 用户给出的现有措施与预计改进，中断类故障检出率按 100% 计。措施库取自用户方案、现有基础机制和扩展机制库。",
+      "故障率按用户 2026-12-13 给定的分项数据设定：光模块每周 460 次（每只 500 FIT）、HBM 与 NPU 其余部分各 850 FIT；其余中断类故障由“组件级措施做完后 MTBF 51 分钟”反推，模块拆分取自现有基线故障库，属先验。静默故障与亚健康的发生次数、一次故障的影响范围为反推或假设值。恢复链取自 2026-11-24 用户给出的现有措施与预计改进，中断类故障检出率按 100% 计。措施库取自用户方案、现有基础机制和扩展机制库。",
   };
 }

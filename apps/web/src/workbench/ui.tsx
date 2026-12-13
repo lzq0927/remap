@@ -275,6 +275,31 @@ export function Disclosure({
   );
 }
 
+/** 默认折叠、点开才渲染的一节：里面可以直接放一整张卡片，卡片的边框和标题由折叠条接管。 */
+export function Fold({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <details
+      className="rw-disclosure is-fold"
+      onToggle={(e) => {
+        if (e.currentTarget.open) setOpened(true);
+      }}
+    >
+      <summary>
+        <ChevronDown size={16} aria-hidden />
+        {title}
+      </summary>
+      <div className="rw-disclosure-body">{opened && children}</div>
+    </details>
+  );
+}
+
 function useEscape(onClose: () => void) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {

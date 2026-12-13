@@ -27,6 +27,7 @@ import {
 import {
   Disclosure,
   Drawer,
+  Fold,
   DurationField,
   Formula,
   NumberField,
@@ -366,8 +367,9 @@ export default function StepAssess() {
 
       <ArchitectureDiagram
         views={["baseline"]}
+        compare
         title="系统架构图"
-        hint="按超节点的硬件拓扑绘制，可用度与目标、每周损失和故障频次标在对应硬件上；底色浅蓝表示损失少，损失越多越红。悬停可看每卡 FIT、损失预算等明细，点击硬件可查看并修改它的故障模式和恢复链。"
+        hint="按超节点的硬件拓扑绘制。每处硬件旁标三行：可用度、每周损失、故障频次，每行都是“现状 → 改进后”（改进后指第 3 步方案生效后）；圆点表示改进后是否在分配的预算之内。底色按现状的每周损失着色，浅蓝表示损失少，越多越红。悬停可看每卡 FIT、目标与损失预算等明细，点击硬件可查看并修改它的故障模式和恢复链。"
         onSelect={setSelected}
         actions={
           <button
@@ -561,7 +563,7 @@ export default function StepAssess() {
               })}
               <tr className="rw-row-muted">
                 <td>
-                  {system.reserve > 0 ? "冗余预留与公共开销" : "公共开销"}
+                  {system.reserve > 0 ? "备卡冗余与公共开销" : "公共开销"}
                 </td>
                 <td colSpan={6} className="rw-muted">
                   与故障无关的固定损耗，占运行时间的 {percent(system.overhead)}
@@ -600,9 +602,11 @@ export default function StepAssess() {
         </p>
       </section>
 
-      <LeverSection onSelect={setSelected} />
-
       <ComputationTrace />
+
+      <Fold title="差距从哪边补：降低频次，还是缩短单次损失">
+        <LeverSection onSelect={setSelected} />
+      </Fold>
 
       <Disclosure title="评估方法与假设">
         <div className="rw-explain">
@@ -646,10 +650,10 @@ export default function StepAssess() {
                 训练任务是串联系统：任何一个模块故障都会打断任务，任务停下来时不会再产生新故障。按更新报酬定理，每运行
                 1 小时平均损失 ρ = Σ λᵢ·MTTRᵢ 小时，所以有效产出占比为：
               </p>
-              <Formula>A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)</Formula>
+              <Formula>A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)</Formula>
               <p>
                 这个式子对任何损失水平都成立，不会像“1 −
-                损失/窗口”那样算出负数。冗余预留是为降级调度留出的算力：坏一张卡要把它所在的一组卡整组调度出去，预留占比
+                损失/窗口”那样算出负数。备卡冗余是为降级调度留出的算力：坏一张卡要把它所在的一组卡整组调度出去，预留占比
                 = 降级调度的颗粒度 ÷ 调度域规模，当前是{" "}
                 {percent(system.reserve)}
                 。它和公共开销一样与故障次数无关，从运行时间里按比例扣除。
@@ -661,7 +665,7 @@ export default function StepAssess() {
                 模块可用度 Aᵢ = 1 / (1 + ρᵢ)
                 是“只有这个模块出故障”时的系统可用度；模块损失时间 = 窗口 × ρᵢ /
                 (1 +
-                ρ)，各模块相加再加冗余预留和公共开销，恰好等于系统总损失。是否超预算按
+                ρ)，各模块相加再加备卡冗余和公共开销，恰好等于系统总损失。是否超预算按
                 ρᵢ 与分配值 ρᵢ* 比较。
               </p>
             </li>

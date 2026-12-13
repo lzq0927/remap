@@ -24,8 +24,15 @@ import { useWorkbench } from "./Workbench";
 import ArchitectureDiagram from "./ArchitectureDiagram";
 import ReferenceRequirements from "./ReferenceRequirements";
 import { LineChart, chartInk } from "./Charts";
-import { duration, frequency, hours, percent, scale } from "./format";
-import { Disclosure, Formula, NumberField, Status } from "./ui";
+import {
+  duration,
+  frequency,
+  hours,
+  percent,
+  scale,
+  windowText,
+} from "./format";
+import { Disclosure, Fold, Formula, NumberField, Status } from "./ui";
 
 /** 修改规模—目标对照后，当前规模的目标跟着曲线走。 */
 function syncTarget(draft: CoreModel) {
@@ -38,25 +45,29 @@ function syncTarget(draft: CoreModel) {
 
 export default function StepAllocate() {
   const { model, analysis, update } = useWorkbench(),
-    { allocation, baseline, consequences } = analysis,
+    { allocation, baseline, design, designGaps, consequences } = analysis,
     method = model.allocation.method,
     info = allocationMethodInfo[method],
     { hours: window, target } = model.scenario,
-    // 有域级要求时，公共开销取要求里的固定预算
-    overhead = model.requirements?.overheadBudget ?? model.scenario.overhead,
-    // 与故障无关的固定损耗合计：公共开销，加上按方案做完后的冗余预留
+    // 可以直接改的是现状的公共开销；有域级要求时取要求里的固定预算
+    overheadNow = model.requirements?.overheadBudget ?? model.scenario.overhead,
+    // 与故障无关的固定损耗合计：公共开销和备卡冗余，都按第 3 步方案做到的值扣
     fixed = budgetOverhead(model),
-    reserve = model.requirements ? 0 : analysis.design.system.reserve,
+    reserve = model.requirements ? 0 : design.system.reserve,
+    overhead = model.requirements
+      ? overheadNow
+      : 1 - (1 - fixed) / (1 - reserve),
     reserveHours =
-      fixed > 0
-        ? (allocation.overheadLossHours * reserve * (1 - overhead)) / fixed
-        : 0;
+      fixed > 0 ? (allocation.overheadLossHours * reserve) / fixed : 0,
+    achievable = method === "achievable";
   const comparison = useMemo(
     () =>
-      (["agree", "arinc", "equal", "min-effort"] as const).map((id) => ({
-        id,
-        result: allocate(model, id, baseline),
-      })),
+      (["achievable", "agree", "arinc", "equal", "min-effort"] as const).map(
+        (id) => ({
+          id,
+          result: allocate(model, id, baseline),
+        }),
+      ),
     [model, baseline],
   );
   const closure =
@@ -65,7 +76,7 @@ export default function StepAllocate() {
     allocation.unallocatedLossHours;
   const freeModules = allocation.modules.filter((m) => !m.pinned),
     maxWeight = Math.max(...freeModules.map((m) => m.weight), 1e-9),
-    columns = method === "agree" ? 8 : 6;
+    columns = method === "agree" ? 9 : 7;
   const domainOf = (id: string | null) =>
     allocation.constraints.find((d) => d.id === id)?.name;
   const setFixed = (id: string, value: number | null) =>
@@ -79,10 +90,10 @@ export default function StepAllocate() {
       <ArchitectureDiagram
         views={["target"]}
         title="架构上的目标"
-        hint="系统目标分到架构图上的结果：每处硬件旁是对应模块的目标可用度和损失预算。目标怎么随规模确定、预算按什么方法分到各模块，见下面几节；改了规模、目标或分配方法，图上的数字随之更新。"
+        hint="系统目标分到架构图上的结果：每处硬件旁是对应模块的目标可用度和每周损失预算。预算按什么方法分到各模块见下面几节，目标怎么随规模确定见页面最后；改了规模、目标或分配方法，图上的数字随之更新。"
       />
-      {/* 有域级要求时，目标由参考规模折算，固定域先冻结；否则按“规模—目标”对照 */}
-      {model.requirements ? <ReferenceRequirements /> : <ScaleTarget />}
+      {/* 有域级要求时，目标由参考规模折算，固定域先冻结 */}
+      {model.requirements && <ReferenceRequirements />}
 
       <div className="rw-grid is-side">
         <section className="rw-card" aria-label="分配方法">
@@ -91,8 +102,8 @@ export default function StepAllocate() {
             <div>
               <strong>{hours(allocation.lossHours)}</strong>
               <span>
-                每 {window} 小时窗口允许的总损失 = {window} × (1 −{" "}
-                {percent(target)})
+                每个评估窗口（{windowText(window)}）允许的总损失 = {window} × (1
+                − {percent(target)})
               </span>
             </div>
             <dl>
@@ -102,10 +113,10 @@ export default function StepAllocate() {
               </div>
               <div>
                 <dt>
-                  公共开销
+                  公共开销{!model.requirements && "，现状"}
                   <NumberField
                     label="公共开销占比（%）"
-                    value={overhead}
+                    value={overheadNow}
                     factor={100}
                     min={0}
                     max={0.5}
@@ -129,19 +140,23 @@ export default function StepAllocate() {
               </div>
               {reserve > 0 && (
                 <div>
-                  <dt>冗余预留（按方案 {percent(reserve)}）</dt>
+                  <dt>备卡冗余（按方案 {percent(reserve, 1)}）</dt>
                   <dd>{hours(reserveHours)}</dd>
                 </div>
               )}
             </dl>
             <p className="rw-hint">
-              公共开销是与故障无关的固定损耗，例如保存检查点占用的时间。它先从预算中扣除，不参与分配。
+              公共开销是与故障无关的固定损耗，例如保存检查点占用的时间。它先从预算中扣除，不参与分配
+              {!model.requirements &&
+                Math.abs(overhead - overheadNow) > 1e-6 &&
+                `；这里按第 3 步方案做到的 ${percent(overhead)} 扣（现状 ${percent(overheadNow)}）`}
+              。
               {reserve > 0 &&
-                ` 冗余预留是为降级调度留出的算力（降级调度的颗粒度 ÷ 调度域规模），同样先扣除；这里按第三步方案做完后的 ${percent(reserve)} 扣` +
+                ` 备卡冗余是为容错留出的备卡，同样先扣除；按第 3 步方案做到的 ${percent(reserve, 1)} 扣` +
                   (model.scenario.reserve > reserve
-                    ? `，现状是 ${percent(model.scenario.reserve)}` +
+                    ? `，现状是 ${percent(model.scenario.reserve, 1)}` +
                       (model.scenario.reserve > 1 - target
-                        ? `，已经超过目标允许的总损失 ${percent(1 - target)}，不缩小颗粒度这个目标无法分配。`
+                        ? `，已经超过目标允许的总损失 ${percent(1 - target, 0)}，不减少备卡这个目标无法分配。`
                         : "。")
                     : "。")}
             </p>
@@ -327,6 +342,7 @@ export default function StepAllocate() {
                     <th>权重</th>
                     <th>目标可用度</th>
                     <th className="is-num">每周预算</th>
+                    <th className="is-num">方案做到</th>
                     <th className="is-num">允许频次</th>
                     <th className="is-num">或单次损失</th>
                   </tr>
@@ -518,6 +534,34 @@ export default function StepAllocate() {
                                 {hours(row.lossHoursPerWeek)}
                               </td>
                               <td className="is-num">
+                                {(() => {
+                                  const gap = designGaps.find(
+                                      (g) => g.id === row.id,
+                                    )!,
+                                    done = design.modules.find(
+                                      (m) => m.id === row.id,
+                                    )!;
+                                  return (
+                                    <>
+                                      {hours(done.lossHoursPerWeek)}{" "}
+                                      <Status
+                                        tone={
+                                          gap.status === "met"
+                                            ? "good"
+                                            : gap.status === "near"
+                                              ? "warn"
+                                              : "bad"
+                                        }
+                                      >
+                                        {gap.usage <= 1
+                                          ? "占 " + percent(gap.usage, 0)
+                                          : "超 " + percent(gap.usage - 1, 0)}
+                                      </Status>
+                                    </>
+                                  );
+                                })()}
+                              </td>
+                              <td className="is-num">
                                 {row.maxRatePerWeek === null
                                   ? "—"
                                   : "≤ " + frequency(row.maxRatePerWeek)}
@@ -549,8 +593,11 @@ export default function StepAllocate() {
                     <td className="is-num">
                       {hours(allocation.lossHours * (168 / window))}
                     </td>
+                    <td className="is-num">
+                      {hours(design.system.lossHoursPerWeek)}
+                    </td>
                     <td colSpan={2} className="rw-muted">
-                      含公共开销{" "}
+                      含{reserve > 0 ? "备卡冗余与" : ""}公共开销{" "}
                       {hours(allocation.overheadLossHours * (168 / window))}
                     </td>
                   </tr>
@@ -558,6 +605,10 @@ export default function StepAllocate() {
               </table>
             </div>
             <p className="rw-hint">
+              “方案做到”是第 3
+              步已启用的措施全部按计划兑现后，这个模块每周还损失多少、占预算的几成。
+              {achievable &&
+                "按可达水平分配时，各模块占预算的比例相同：方案整体达标，各模块就都在预算之内。"}
               后两列是兑现预算的两条路，任选其一或组合：保持现状的单次损失不变，把故障频次（每连续运行一周的次数）降到左边的值（提升
               MTBF）；或保持现状的故障频次不变，把单次损失缩短到右边的值（降低
               MTTR）。点模块目标旁的图钉可以改为单独指定。
@@ -581,7 +632,7 @@ export default function StepAllocate() {
                   单次等效损失”之和，对模块可以直接相加。
                 </p>
                 <Formula>
-                  A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)，ρ = Σᵢ λᵢ ·
+                  A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)，ρ = Σᵢ λᵢ ·
                   MTTRᵢ
                 </Formula>
               </li>
@@ -590,7 +641,7 @@ export default function StepAllocate() {
                   由目标反推系统允许的总损失负荷：ρ* = (1 − {percent(fixed)}) /{" "}
                   {percent(target)} − 1 = {allocation.load.toFixed(4)}
                   {reserve > 0 &&
-                    `（${percent(fixed)} 是冗余预留 ${percent(reserve)} 与公共开销 ${percent(overhead)} 合在一起）`}
+                    `（${percent(fixed)} 是备卡冗余 ${percent(reserve, 1)} 与公共开销 ${percent(overhead)} 合在一起，都按第 3 步方案做到的值）`}
                   。
                   {allocation.pinnedLoad > 0 &&
                     `单独指定目标的模块先占用 ${allocation.pinnedLoad.toFixed(5)}，余下 ${allocation.freeLoad.toFixed(4)} 分给其余模块。`}
@@ -633,7 +684,7 @@ export default function StepAllocate() {
             </p>
           </section>
 
-          <Disclosure title="对比四种方法的分配结果">
+          <Disclosure title="对比几种方法的分配结果">
             <div className="rw-table-wrap">
               <table className="rw-table is-compact">
                 <thead>
@@ -667,11 +718,20 @@ export default function StepAllocate() {
             </div>
             <p className="rw-hint">
               表中为各方法分给每个模块的损失预算（小时 /
-              窗口）。四种方法的合计相同，差别只在模块之间怎么分；单独指定目标的模块在四种方法下相同。
+              窗口）。各方法的合计相同，差别只在模块之间怎么分；单独指定目标的模块在各方法下相同。按可达水平分配依据第
+              3 步方案生效后的损失占比，其余方法只看现状。
             </p>
           </Disclosure>
         </div>
       </div>
+      {/* “规模—目标”对照放在最后，默认折叠 */}
+      {!model.requirements && (
+        <Fold
+          title={`规模与目标：当前 ${scale(model.scenario.cards)}，目标 ${percent(target)}（点开查看和修改各规模的目标）`}
+        >
+          <ScaleTarget />
+        </Fold>
+      )}
       {!model.requirements && <ReferenceRequirements />}
     </div>
   );

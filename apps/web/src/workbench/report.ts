@@ -84,7 +84,7 @@ export function buildReport(
       layerOf(category) === "system"
         ? `${measureLayerNames.system} · ${measureCategoryNames[category]}`
         : measureLayerNames[layerOf(category)],
-    // 按“组件级 → 系统级 → 容错组网”分段累计：每一段做完时的可用度
+    // 按“组件级 → 系统级”分段累计：每一段做完时的可用度
     stageText = (() => {
       const done = new Set<string>(),
         parts: string[] = [];
@@ -97,9 +97,10 @@ export function buildReport(
           change =
             layer === "component"
               ? `MTBF ${duration(level.mtbfHours)} → ${duration(next.mtbfHours)}`
-              : layer === "system"
-                ? `单次等效损失 ${duration(level.mttrHours)} → ${duration(next.mttrHours)}`
-                : `冗余预留 ${percent(level.reserve)} → ${percent(next.reserve)}`;
+              : `单次等效损失 ${duration(level.mttrHours)} → ${duration(next.mttrHours)}` +
+                (next.reserve < level.reserve - 1e-9
+                  ? `，备卡冗余 ${percent(level.reserve)} → ${percent(next.reserve)}`
+                  : "");
         parts.push(
           `${measureLayerNames[layer]} ${ids.length} 项（${change}）${points(next.availability - level.availability)}，到 ${percent(next.availability)}`,
         );
@@ -201,8 +202,8 @@ ${
     pinned.length
       ? `单次故障影响大的模块先单独指定目标：${escape(pinned.map((m) => `${m.name} ${percent(m.availability)}`).join("、"))}；其余损失负荷按${escape(method.name)}分给其他模块。`
       : `没有单独指定目标的模块，全部损失负荷按${escape(method.name)}分配。`
-  }窗口允许的总损失 ${hours(allocation.lossHours)}，其中${design.system.reserve > 0 && !model.requirements ? `冗余预留（按方案 ${percent(design.system.reserve)}）与公共开销` : "公共开销"} ${hours(allocation.overheadLossHours)}，可分给各模块 ${hours(allocation.failureLossHours)}。系统允许的损失负荷 ρ* = ${allocation.load.toFixed(4)}。</p>
-<div class="formula">A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)，ρ = Σ λᵢ·MTTRᵢ；ρᵢ* = wᵢ·(ρ* − 已指定)，${escape(method.formula)}</div>
+  }窗口允许的总损失 ${hours(allocation.lossHours)}，其中${design.system.reserve > 0 && !model.requirements ? `备卡冗余（按方案 ${percent(design.system.reserve)}）与公共开销` : "公共开销"} ${hours(allocation.overheadLossHours)}，可分给各模块 ${hours(allocation.failureLossHours)}。系统允许的损失负荷 ρ* = ${allocation.load.toFixed(4)}。</p>
+<div class="formula">A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)，ρ = Σ λᵢ·MTTRᵢ；ρᵢ* = wᵢ·(ρ* − 已指定)，${escape(method.formula)}</div>
 ${method.reasoning.map((line) => `<p>· ${escape(line)}</p>`).join("")}
 ${table(
   [
@@ -224,7 +225,7 @@ ${table(
 )}
 
 <h2>2　可用度评估（现状）</h2>
-<p>故障频次按连续运行 168 小时计算（λ×168）；窗口内实际发生的次数会因停机减少，两者分别列出。周损失为 168×(1−A) 的分摊，包含停机、回滚、降速、污染及冗余预留、公共开销的等效产出损失。</p>
+<p>故障频次按连续运行 168 小时计算（λ×168）；窗口内实际发生的次数会因停机减少，两者分别列出。周损失为 168×(1−A) 的分摊，包含停机、回滚、降速、污染及备卡冗余、公共开销的等效产出损失。</p>
 ${table(
   [
     "差距排序 / 部件",
@@ -315,7 +316,7 @@ ${table(
 )}
 
 <h2>3　机制设计</h2>
-<p>已启用 ${enabled.length} 项措施，可用度由 ${percent(baseline.system.availability)} 提升到 ${percent(design.system.availability)}（${points(design.system.availability - baseline.system.availability)}）。${stageText ? `按“组件级 → 系统级 → 容错组网”分段累计：${escape(stageText)}。` : ""}贡献按 Shapley 值分摊，各项相加等于总提升。</p>
+<p>已启用 ${enabled.length} 项措施，可用度由 ${percent(baseline.system.availability)} 提升到 ${percent(design.system.availability)}（${points(design.system.availability - baseline.system.availability)}）。${stageText ? `按“组件级 → 系统级”分段累计：${escape(stageText)}。` : ""}贡献按 Shapley 值分摊，各项相加等于总提升。</p>
 ${table(
   ["措施", "层级", "参数变化", "Shapley 贡献", "单独启用", "证据", "工程依据"],
   enabled.map((m) => {
@@ -453,7 +454,11 @@ ${table(
     hours(m.simulatedLossHours),
     hours(m.analyticLossHours),
     hours(m.budgetHours),
-    m.withinBudget ? "预算内" : "超出",
+    m.marginal
+      ? "预算内（差值在抽样误差内）"
+      : m.withinBudget
+        ? "预算内"
+        : "超出",
   ]),
 )}`
     : "<p>尚未对当前参数运行独立验证，以上“设计后”结果仅为解析评估。</p>"

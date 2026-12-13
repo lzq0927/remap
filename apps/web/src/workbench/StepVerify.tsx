@@ -266,11 +266,16 @@ export default function StepVerify() {
             )}
             <section className="rw-card" aria-label="窗口可用度分布">
               <h2>各窗口可用度的分布</h2>
+              <PassBar
+                summary={result.design}
+                target={result.target}
+                required={model.scenario.passRatio}
+              />
               <Histogram summary={result.design} target={result.target} />
               <p className="rw-hint">
                 每根柱子是可用度落在该区间的窗口数。多数窗口的损失是很多次小故障相加，所以主体接近正态（虚线是按主体的中位数和标准差画的正态参考）。
                 {result.design.histogramTail > 0 &&
-                  `整体不是正态：另有 ${result.design.histogramTail} 个窗口（${percent(result.design.histogramTail / result.design.trials, 1)}）落在图的左边界以外，最低 ${percent(result.design.min)}，通常是这一周遇到了长时间漏检的静默故障，一次就丢掉几十个小时。这条长尾把均值（${percent(result.design.mean)}）拉到中位数（${percent(result.design.p50)}）以下，图上没有把它们并进柱子。`}
+                  `整体不是正态：有 ${result.design.histogramTail} 个窗口（${percent(result.design.histogramTail / result.design.trials, 1)}）落在主体的左边界以外，最低 ${percent(result.design.min)}，画成最左边那根斜纹柱。它们通常是这一周遇到了漏检的静默故障或亚健康，一次就丢掉几个到几十个小时。只看主体会觉得“基本都在目标以上”，达标比例要把这根斜纹柱和目标线左边的柱子一起算，所以是 ${percent(result.design.passRatio, 1)}；这条长尾也把均值（${percent(result.design.mean)}）拉到中位数（${percent(result.design.p50)}）以下。`}
                 系统 MTBF 仿真值 {duration(result.design.mtbfHours)}
                 ，单次等效损失 {duration(
                   result.design.mttrHours,
@@ -330,12 +335,15 @@ export default function StepVerify() {
                       <td className="is-num">{hours(module.budgetHours)}</td>
                       <td>
                         <Status tone={module.withinBudget ? "good" : "bad"}>
-                          {module.withinBudget
-                            ? "预算内"
-                            : "超出 " +
-                              hours(
-                                module.simulatedLossHours - module.budgetHours,
-                              )}
+                          {module.marginal
+                            ? "预算内（差值在抽样误差内）"
+                            : module.withinBudget
+                              ? "预算内"
+                              : "超出 " +
+                                hours(
+                                  module.simulatedLossHours -
+                                    module.budgetHours,
+                                )}
                         </Status>
                       </td>
                     </tr>
@@ -343,7 +351,7 @@ export default function StepVerify() {
                   <tr className="rw-row-muted">
                     <td>
                       {analysis.design.system.reserve > 0
-                        ? "冗余预留与公共开销"
+                        ? "备卡冗余与公共开销"
                         : "公共开销"}
                     </td>
                     <td className="is-num">
@@ -385,7 +393,9 @@ export default function StepVerify() {
                 <strong>五项判定。</strong>① 仿真均值的 95%
                 置信区间下限不低于目标；② 达到目标的窗口比例不低于要求；③
                 仿真与解析结果的偏差在容差内（3 倍标准误与 0.5
-                个百分点中较大者）；④ 各模块的仿真损失不超过第 1 步的分配预算；⑤
+                个百分点中较大者）；④ 各模块的仿真损失不超过第 1
+                步的分配预算（仿真损失是有限个窗口的平均，只有比预算高出 1.96
+                个标准误以上才算超出）；⑤
                 所选措施都有实测证据。前四项是数值判定，第五项提醒：仿真只能证明“参数成立时可以达标”。
                 设有固定域约束时，还分别检查五规模系统目标和各固定域独立目标。系统总体达标但部件超预算时，保留待确认项，不能据此称全部分配要求均通过。
               </p>
@@ -403,7 +413,54 @@ export default function StepVerify() {
   );
 }
 
-/** 窗口可用度直方图：达标与未达标的窗口用两种颜色，并标出目标线。 */
+/** 达标比例条：全部窗口分成达标、主体里未达标、落在主体左边界以外三段，并标出要求的比例。 */
+function PassBar({
+  summary,
+  target,
+  required,
+}: {
+  summary: SimulationSummary;
+  target: number;
+  required: number;
+}) {
+  const trials = summary.trials,
+    pass = Math.round(summary.passRatio * trials),
+    // 左边界高于目标时（主体整体在目标以上），界外的窗口不一定都未达标，按未达标总数封顶
+    outside = Math.min(summary.histogramTail, trials - pass),
+    inside = trials - pass - outside,
+    share = (n: number) => (n / trials) * 100 + "%";
+  return (
+    <div
+      className="rw-passbar"
+      role="img"
+      aria-label={`${trials} 个窗口中 ${pass} 个达到目标 ${percent(target)}，占 ${percent(summary.passRatio, 1)}；要求不低于 ${percent(required, 0)}`}
+    >
+      <p>
+        <b>{percent(summary.passRatio, 1)}</b> 的窗口达到目标（{pass} / {trials}
+        ），要求不低于 {percent(required, 0)}。未达到的 {trials - pass} 个里，
+        {inside} 个在主体里、{outside} 个落在主体左边界以外的长尾上。
+      </p>
+      <div className="rw-passbar-track">
+        <i className="is-pass" style={{ width: share(pass) }} />
+        <i className="is-miss" style={{ width: share(inside) }} />
+        <i className="is-tail" style={{ width: share(outside) }} />
+        <em style={{ left: required * 100 + "%" }}>
+          要求 {percent(required, 0)}
+        </em>
+      </div>
+      <div className="rw-legend">
+        <span className="rw-key is-pass" />
+        达到目标 {percent(pass / trials, 1)}
+        <span className="rw-key is-miss" />
+        未达到（主体内）{percent(inside / trials, 1)}
+        <span className="rw-key is-tail" />
+        未达到（长尾）{percent(outside / trials, 1)}
+      </div>
+    </div>
+  );
+}
+
+/** 窗口可用度直方图：达标与未达标的窗口用两种颜色，并标出目标线；左边界以外的长尾单独画一根斜纹柱。 */
 function Histogram({
   summary,
   target,
@@ -412,16 +469,19 @@ function Histogram({
   target: number;
 }) {
   const tooltip = useTooltip();
+  const tail = summary.histogramTail,
+    // 长尾占最左边一格，和主体之间留一道断口
+    tailSlot = tail > 0 ? 78 : 0;
   const width = 640,
     height = 240,
-    left = 44,
+    axisLeft = 44,
+    left = axisLeft + tailSlot,
     right = 16,
     top = 28,
     bottom = 34,
     plotWidth = width - left - right,
     plotHeight = height - top - bottom;
-  const tail = summary.histogramTail,
-    // 更早保存的结果把左侧长尾并在最左一箱里：画之前拿出来，长尾只用文字注明
+  const // 更早保存的结果把左侧长尾并在最左一箱里：画之前拿出来
     bars = summary.histogram.map((bin, index) =>
       index === 0 && summary.bodyDeviation === undefined
         ? { ...bin, count: Math.max(0, bin.count - tail) }
@@ -449,6 +509,7 @@ function Histogram({
     peak = Math.max(
       ...bars.map((b) => b.count),
       reference && center !== undefined ? reference(center) : 0,
+      tail,
       1,
     ),
     step = niceStep(peak),
@@ -456,7 +517,9 @@ function Histogram({
     y = (value: number) => top + plotHeight - (value / top0) * plotHeight;
   const ticks = Array.from({ length: top0 / step + 1 }, (_, i) => i * step);
   const targetX = x(target),
-    labelLeft = targetX > width - 120;
+    labelLeft = targetX > width - 120,
+    tailX = axisLeft + 22,
+    tailWidth = 24;
   return (
     <figure className="rw-chart">
       <div className="rw-legend">
@@ -464,6 +527,12 @@ function Histogram({
         达到目标的窗口
         <span className="rw-key is-miss" />
         未达到目标的窗口
+        {tail > 0 && (
+          <>
+            <span className="rw-key is-tail" />
+            主体左边界以外的长尾
+          </>
+        )}
         {reference && (
           <>
             <span className="rw-key is-dash" />
@@ -476,18 +545,30 @@ function Histogram({
         role="img"
         aria-label="窗口可用度直方图"
       >
+        <defs>
+          <pattern
+            id="rw-hist-hatch"
+            width="6"
+            height="6"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(45)"
+          >
+            <rect className="rw-hist-hatch-back" width="6" height="6" />
+            <rect className="rw-hist-hatch-line" width="3" height="6" />
+          </pattern>
+        </defs>
         {ticks.map((tick) => (
           <g key={tick}>
             <line
               className={tick === 0 ? "rw-axis" : "rw-grid-line"}
-              x1={left}
+              x1={axisLeft}
               x2={width - right}
               y1={y(tick)}
               y2={y(tick)}
             />
             <text
               className="rw-tick"
-              x={left - 8}
+              x={axisLeft - 8}
               y={y(tick) + 4}
               textAnchor="end"
             >
@@ -495,6 +576,51 @@ function Histogram({
             </text>
           </g>
         ))}
+        {tail > 0 && (
+          <g>
+            <rect
+              className="rw-hist-bar is-tail"
+              tabIndex={0}
+              x={tailX}
+              y={y(tail)}
+              width={tailWidth}
+              height={top + plotHeight - y(tail)}
+              rx={3}
+              fill="url(#rw-hist-hatch)"
+              {...tooltip.bind(
+                <>
+                  <strong>{tail} 个窗口</strong>
+                  <span>
+                    可用度低于 {percent(first)}，最低 {percent(summary.min)}
+                  </span>
+                  <strong>{percent(tail / summary.trials, 1)}</strong>
+                  <span>占全部窗口</span>
+                </>,
+              )}
+            />
+            <text
+              className="rw-hist-tail"
+              x={tailX + tailWidth / 2}
+              y={y(tail) - 5}
+              textAnchor="middle"
+            >
+              {tail} 个
+            </text>
+            <text
+              className="rw-tick"
+              x={tailX + tailWidth / 2}
+              y={height - 10}
+              textAnchor="middle"
+            >
+              低于 {percent(first, 1)}
+            </text>
+            {/* 断口：长尾这一格和主体的横轴不连续 */}
+            <path
+              className="rw-hist-break"
+              d={`M${left - 12},${top + plotHeight + 5}l5,-10M${left - 6},${top + plotHeight + 5}l5,-10`}
+            />
+          </g>
+        )}
         {bars.map((bin, index) => {
           if (!bin.count) return null;
           const x0 = x(bin.from),
@@ -532,16 +658,6 @@ function Histogram({
               return `${i ? "L" : "M"}${x(value).toFixed(1)},${y(reference(value)).toFixed(1)}`;
             }).join("")}
           />
-        )}
-        {tail > 0 && (
-          <text className="rw-hist-tail" x={left + 6} y={top + 12}>
-            <tspan>← 另有 {tail} 个窗口（</tspan>
-            <tspan>{percent(tail / summary.trials, 1)}</tspan>
-            <tspan>）</tspan>
-            <tspan x={left + 6} dy={15}>
-              低于 {percent(first)}，最低 {percent(summary.min)}
-            </tspan>
-          </text>
         )}
         <line
           className="rw-target-line"

@@ -487,7 +487,6 @@ function MeasureLibrary() {
             ["all", "全部"],
             ["component", measureLayerNames.component],
             ["system", measureLayerNames.system],
-            ["tolerant", measureLayerNames.tolerant],
           ] as const
         ).map(([id, name]) => (
           <button

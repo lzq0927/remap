@@ -2,7 +2,6 @@ import type { AllocationMethod, CoreModel } from "./model";
 import {
   applyMeasures,
   assess,
-  combineOverhead,
   eventPaths,
   unitCount,
   type Assessment,
@@ -23,6 +22,19 @@ export interface MethodInfo {
 
 /** 各分配方法的权重公式与适用边界，界面、报告和 Agent 共用同一份说明。 */
 export const allocationMethodInfo: Record<AllocationMethod, MethodInfo> = {
+  achievable: {
+    id: "achievable",
+    name: "按可达水平分配",
+    summary:
+      "按各模块采取措施后能做到的损失占比分配，所有模块留同样比例的余量。",
+    formula: "wᵢ = ρᵢ′ / Σⱼ ρⱼ′（ρᵢ′：方案生效后模块的损失负荷）",
+    reasoning: [
+      "ρᵢ′ 是第 3 步方案里已启用的措施生效后，模块还剩的损失负荷（事件率 × 单次等效损失）。预算按它的占比分，等于承认各模块能改进的幅度不一样：光模块换代后几乎不再占损失，静默故障漏检一次就是几十小时，压不到同一个比例。",
+      "系统目标比方案做到的水平宽多少，每个模块的预算就比它做到的水平宽多少——余量按同一比例留给所有模块。所以只要方案整体达标，各模块的预算都能达成；方案不达标时，各模块按同一比例超出，差多少一目了然。",
+      "分两轮看：先按现状分一轮（等同 ARINC 比例分配）找出差距，第 3 步定下措施后再按可达水平回分，作为下发给各模块的验收指标。没有启用任何措施时，ρᵢ′ 就是现状，结果与 ARINC 比例分配相同。",
+    ],
+    fit: "适合已经有改进方案、要把系统目标落成各模块可验收指标的阶段。预算随第 3 步的方案变化；方案改了，分配要重新确认。",
+  },
   agree: {
     id: "agree",
     name: "AGREE",
@@ -165,21 +177,17 @@ function minEffort(loads: number[], budget: number) {
 }
 
 /**
- * 把系统可用度目标分配到各模块。分配只依据未加措施的现状。
- * 直接指定了目标的模块先从总预算里扣除，剩下的再按所选方法分给其余模块。
- */
-/**
  * 分配目标时扣掉的“与故障无关的损耗”：有域级要求时取要求里的预算；
- * 否则是公共开销加上设计后的冗余预留——冗余预留按方案里已启用的措施（如容错组网）做到的值算，
- * 现状的预留（如 12.5%）本身就超过了 5% 的总损失预算，拿它来分配没有意义。
+ * 否则是方案做到的公共开销加备卡冗余——两项都按方案里已启用的措施（如 CKPT 回滚优化、容错组网）做到的值算。
+ * 现状的备卡冗余（如 13%）本身就超过了 5% 的总损失预算，拿它来分配没有意义。
  */
 export const budgetOverhead = (model: CoreModel) =>
-  model.requirements?.overheadBudget ??
-  combineOverhead(
-    model.scenario.overhead,
-    applyMeasures(model).reserve ?? model.scenario.reserve,
-  );
+  model.requirements?.overheadBudget ?? applyMeasures(model).overhead;
 
+/**
+ * 把系统可用度目标分配到各模块。“按可达水平分配”依据方案生效后的损失占比，其余方法只依据未加措施的现状。
+ * 直接指定了目标的模块先从总预算里扣除，剩下的再按所选方法分给其余模块。
+ */
 export function allocate(
   model: CoreModel,
   method: AllocationMethod = model.allocation.method,
@@ -229,8 +237,13 @@ export function allocate(
         : (current.get(module.id)?.fitPerCard ?? 0)),
   );
   const currentLoads = model.modules.map((m) => current.get(m.id)?.load ?? 0);
-  const raw =
-    method === "agree"
+  const designed =
+    method === "achievable"
+      ? new Map(assess(model).modules.map((m) => [m.id, m.load]))
+      : null;
+  const raw = designed
+    ? model.modules.map((m) => designed.get(m.id) ?? 0)
+    : method === "agree"
       ? model.modules.map((module, i) => complexity[i] / module.importance)
       : method === "arinc"
         ? currentLoads

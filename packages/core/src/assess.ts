@@ -18,18 +18,18 @@ import {
   type ScenarioParam,
 } from "./model";
 
-/** 措施生效后的参数集：故障模式、公共开销与冗余预留。 */
+/** 措施生效后的参数集：故障模式、公共开销与备卡冗余。 */
 export interface ResolvedParameters {
   modes: FaultMode[];
   /**
-   * 与故障无关的全部损耗占比：公共开销与冗余预留合在一起，1 − (1 − 公共开销)(1 − 冗余预留)。
+   * 与故障无关的全部损耗占比：公共开销与备卡冗余合在一起，1 − (1 − 公共开销)(1 − 备卡冗余)。
    * 可用度公式里用的是这一项。
    */
   overhead: number;
-  /** 其中的冗余预留占比；没有这一项的旧结果按 0 计。 */
+  /** 其中的备卡冗余占比；没有这一项的旧结果按 0 计。 */
   reserve?: number;
 }
-/** 公共开销与冗余预留合成一个“与故障无关的损耗占比”。 */
+/** 公共开销与备卡冗余合成一个“与故障无关的损耗占比”。 */
 export const combineOverhead = (overhead: number, reserve: number) =>
   reserve ? 1 - (1 - overhead) * (1 - reserve) : overhead;
 
@@ -42,7 +42,7 @@ type Change = {
   value: number;
   share: number;
 };
-/** 属于故障模式的可变参数（公共开销和冗余预留单独处理）。 */
+/** 属于故障模式的可变参数（公共开销和备卡冗余单独处理）。 */
 const modeParams = measureParams.filter(
   (param): param is Exclude<MeasureParam, ScenarioParam> =>
     !isScenarioParam(param),
@@ -590,9 +590,9 @@ export interface Assessment {
   system: {
     availability: number;
     load: number;
-    /** 与故障无关的全部损耗占比：公共开销与冗余预留合在一起。 */
+    /** 与故障无关的全部损耗占比：公共开销与备卡冗余合在一起。 */
     overhead: number;
-    /** 其中的冗余预留占比。 */
+    /** 其中的备卡冗余占比。 */
     reserve: number;
     overheadLossHours: number;
     failureLossHours: number;
@@ -632,7 +632,7 @@ export interface Assessment {
 /**
  * 串联可修系统的更新报酬模型。
  * 任务停机期间不产生新的故障，因此每运行 1 小时期望损失 ρ = Σ λᵢ·MTTRᵢ 小时，
- * 有效产出占比 A = (1 − 冗余预留)(1 − 公共开销) / (1 + ρ)；两项与故障无关的损耗合成 parameters.overhead。
+ * 有效产出占比 A = (1 − 备卡冗余)(1 − 公共开销) / (1 + ρ)；两项与故障无关的损耗合成 parameters.overhead。
  */
 export function assess(
   model: CoreModel,

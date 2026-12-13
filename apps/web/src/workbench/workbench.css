@@ -456,6 +456,38 @@ p {
 .rw-disclosure-body {
   padding: 0 22px 20px;
 }
+/* 折叠条里直接放卡片：边框和标题由折叠条接管 */
+.rw-disclosure.is-fold > .rw-disclosure-body:empty {
+  display: none;
+}
+.rw-disclosure.is-fold > .rw-disclosure-body > .rw-card {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.rw-disclosure.is-fold > .rw-disclosure-body > .rw-card > h2,
+.rw-disclosure.is-fold > .rw-disclosure-body > .rw-card > .rw-card-head > h2 {
+  display: none;
+}
+/* 截断横轴后，现状柱的左端画成断口 */
+.rw-path-bar.is-cut {
+  border-radius: 0 3px 3px 0;
+  -webkit-mask: linear-gradient(
+    90deg,
+    transparent 0 4px,
+    #000 4px 7px,
+    transparent 7px 10px,
+    #000 10px
+  );
+  mask: linear-gradient(
+    90deg,
+    transparent 0 4px,
+    #000 4px 7px,
+    transparent 7px 10px,
+    #000 10px
+  );
+}
 .rw-overlay {
   position: fixed;
   inset: 0;
@@ -1710,6 +1742,68 @@ h2.rw-direction {
 }
 .rw-hist-bar.is-miss {
   fill: var(--rw-neutral-mark);
+}
+/* 左边界以外的长尾：斜纹柱，和主体之间有断口 */
+.rw-hist-hatch-back {
+  fill: #e4e7ec;
+}
+.rw-hist-hatch-line {
+  fill: #98a2b3;
+}
+.rw-hist-break {
+  fill: none;
+  stroke: var(--rw-ink-3);
+  stroke-width: 1.5;
+}
+.rw-key.is-tail {
+  background: repeating-linear-gradient(135deg, #98a2b3 0 3px, #e4e7ec 3px 6px);
+}
+/* 达标比例条 */
+.rw-passbar {
+  margin: 6px 0 14px;
+}
+.rw-passbar p {
+  margin: 0 0 22px;
+  color: var(--rw-ink-2);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.rw-passbar p b {
+  color: var(--rw-ink);
+  font-size: 17px;
+}
+.rw-passbar-track {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  height: 16px;
+  margin-bottom: 8px;
+}
+.rw-passbar-track i {
+  height: 100%;
+  border-radius: 3px;
+}
+.rw-passbar-track i.is-pass {
+  background: var(--rw-series-1);
+}
+.rw-passbar-track i.is-miss {
+  background: var(--rw-neutral-mark);
+}
+.rw-passbar-track i.is-tail {
+  background: repeating-linear-gradient(135deg, #98a2b3 0 3px, #e4e7ec 3px 6px);
+}
+.rw-passbar-track em {
+  position: absolute;
+  top: -18px;
+  bottom: -4px;
+  border-left: 2px solid var(--rw-ink);
+  padding-left: 5px;
+  color: var(--rw-ink);
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 /* 正态参考线与左侧长尾的文字注明 */
 .rw-hist-reference {
@@ -3472,18 +3566,4 @@ h2.rw-direction {
   margin-top: 2px;
   color: var(--rw-ink-3);
   font-size: 11.5px;
-}
-
-/* 第三类措施：容错组网（减少冗余预留），用单独的紫色，和表示达标的绿色分开 */
-.rw-key.is-reserve,
-.rw-contrib-bar.is-reserve,
-.rw-lever-bar.is-reserve,
-.rw-benefit-track i.is-reserve,
-.rw-path-bar.is-reserve,
-.rw-groupbar i.is-reserve,
-.rw-chip.is-reserve::before {
-  background: var(--rw-series-4);
-}
-.rw-direction.is-reserve svg {
-  color: var(--rw-series-4);
 }

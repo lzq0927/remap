@@ -153,7 +153,7 @@ describe("阶段节省与MTBF单项收益审计", () => {
     };
     const oldDesign = analyze(old).design.system.availability;
     expect(without(old)).toBeGreaterThan(oldDesign);
-    // 修正只改走法，不动启用状态和参数；修正后与当前默认场景一致，弹性恢复去掉会掉 2.7 个百分点
+    // 修正只改走法，不动启用状态和参数；修正后与当前默认场景一致，弹性恢复去掉会掉 2.1 个百分点
     const fixed = correctRecoveryRoute(old);
     expect(auditRecoveryRoute(fixed)).toEqual([]);
     expect(auditRecoveryRoute(old)).toHaveLength(old.modes.length);
@@ -168,7 +168,7 @@ describe("阶段节省与MTBF单项收益审计", () => {
       analyze(current).design.system.availability,
       12,
     );
-    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0271, 3);
-    expect(fixedDesign).toBeGreaterThan(oldDesign + 0.03);
+    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0212, 3);
+    expect(fixedDesign).toBeGreaterThan(oldDesign + 0.02);
   });
 });

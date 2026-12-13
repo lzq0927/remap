@@ -444,7 +444,13 @@ export default function Workbench({
               />
             </label>
             <label>
-              <span>评估窗口</span>
+              <span>
+                评估窗口（
+                {Math.abs(model.scenario.hours - 168) < 1e-9
+                  ? "1 周"
+                  : `约 ${Number((model.scenario.hours / 168).toFixed(2))} 周`}
+                ）
+              </span>
               <NumberField
                 label="评估窗口（小时）"
                 value={model.scenario.hours}

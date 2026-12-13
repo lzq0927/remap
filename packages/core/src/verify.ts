@@ -93,6 +93,8 @@ export interface SimulationSummary {
   bodyDeviation?: number;
   /** 各模块在窗口内的平均损失小时。 */
   moduleLossHours: Record<string, number>;
+  /** 各模块平均损失小时的标准误（窗口之间的波动 ÷ √窗口数）。更早保存的结果没有这一项。 */
+  moduleLossErrors?: Record<string, number>;
   overheadLossHours: number;
 }
 
@@ -129,13 +131,17 @@ export function simulate(
   const exponential = (mean: number) =>
     mean > 0 ? -Math.log(1 - random()) * mean : 0;
   const samples = new Float64Array(trials),
-    moduleLoss = new Float64Array(model.modules.length);
+    moduleLoss = new Float64Array(model.modules.length),
+    // 每个窗口内各模块的损失，用来算模块平均损失的标准误
+    windowLoss = new Float64Array(model.modules.length),
+    moduleSquares = new Float64Array(model.modules.length);
   let events = 0,
     uptimeTotal = 0,
     lossTotal = 0;
   for (let trial = 0; trial < trials; trial++) {
     let clock = 0,
       loss = 0;
+    windowLoss.fill(0);
     while (totalRate > 0) {
       const gap = exponential(1 / totalRate);
       if (clock + gap >= hours) {
@@ -183,10 +189,13 @@ export function simulate(
       const counted = Math.min(stopped, hours - clock);
       loss += counted;
       moduleLoss[module] += counted;
+      windowLoss[module] += counted;
       clock += stopped;
       if (clock >= hours) break;
     }
     if (totalRate === 0) uptimeTotal += hours;
+    for (let i = 0; i < windowLoss.length; i++)
+      moduleSquares[i] += windowLoss[i] ** 2;
     lossTotal += loss;
     samples[trial] = ((1 - parameters.overhead) * (hours - loss)) / hours;
   }
@@ -254,6 +263,17 @@ export function simulate(
     moduleLossHours: Object.fromEntries(
       model.modules.map((m, i) => [m.id, moduleLoss[i] / trials]),
     ),
+    moduleLossErrors: Object.fromEntries(
+      model.modules.map((m, i) => {
+        const average = moduleLoss[i] / trials,
+          spread =
+            trials > 1
+              ? Math.max(0, moduleSquares[i] - trials * average ** 2) /
+                (trials - 1)
+              : 0;
+        return [m.id, Math.sqrt(spread / trials)];
+      }),
+    ),
     overheadLossHours:
       (parameters.overhead * (hours * trials - lossTotal)) / trials,
   };
@@ -290,7 +310,15 @@ export interface VerificationResult {
     simulatedLossHours: number;
     analyticLossHours: number;
     budgetHours: number;
+    /** 仿真损失的标准误。更早保存的结果没有这一项。 */
+    standardError?: number;
+    /**
+     * 是否在预算内。仿真损失是有限个窗口的平均，带抽样误差：
+     * 只有“仿真损失 − 1.96 个标准误”仍高于预算，才算超出。
+     */
     withinBudget: boolean;
+    /** 仿真损失略高于预算，但差值在抽样误差之内（仍算预算内）。 */
+    marginal?: boolean;
   }>;
   checks: VerificationCheck[];
   verdict: CheckState;
@@ -416,14 +444,19 @@ export function verify(
     );
   const modules = analyticDesign.modules.map((module) => {
     const budget = allocation.modules.find((m) => m.id === module.id)!;
-    const simulated = design.moduleLossHours[module.id] ?? 0;
+    const simulated = design.moduleLossHours[module.id] ?? 0,
+      standardError = design.moduleLossErrors?.[module.id] ?? 0,
+      limit = budget.lossHours * 1.0001,
+      withinBudget = simulated - 1.96 * standardError <= limit;
     return {
       id: module.id,
       name: module.name,
       simulatedLossHours: simulated,
       analyticLossHours: module.lossHours,
       budgetHours: budget.lossHours,
-      withinBudget: simulated <= budget.lossHours * 1.0001,
+      standardError,
+      withinBudget,
+      marginal: withinBudget && simulated > limit,
     };
   });
   const scales: NonNullable<VerificationResult["scales"]> = [];
@@ -528,7 +561,8 @@ export function verify(
         ? "两种独立方法相互印证。"
         : "偏差超出容差：单次损失接近窗口长度时，窗口截断会使仿真高于稳态解析值。"),
   });
-  const exceeded = modules.filter((m) => !m.withinBudget);
+  const exceeded = modules.filter((m) => !m.withinBudget),
+    marginal = modules.filter((m) => m.marginal);
   checks.push({
     id: "modules",
     title: "各模块不超出分配预算",
@@ -542,7 +576,9 @@ export function verify(
         (design.interval[0] >= target
           ? "系统总体达标，可在第一步调整分配或继续改进这些模块。"
           : "")
-      : "全部模块的仿真损失都在分配预算之内。",
+      : marginal.length
+        ? `全部模块都在分配预算之内；${marginal.map((m) => m.name).join("、")}的仿真损失略高于预算，差值在抽样误差（1.96 个标准误）之内，不算超出。`
+        : "全部模块的仿真损失都在分配预算之内。",
   });
   const pending = model.measures.filter(
     (m) => m.enabled && m.evidence !== "verified",

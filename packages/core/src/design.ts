@@ -618,7 +618,7 @@ export function priorityPath(
   only?: ReadonlySet<string>,
   /**
    * gain：所有措施放在一起，每一步取提升最大的；
-   * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR），最后排容错组网（减少冗余预留），各自内部仍按提升大小。
+   * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR、减少备卡冗余），各自内部仍按提升大小。
    */
   order: PathOrder = "gain",
   /**
@@ -634,8 +634,8 @@ export function priorityPath(
     pool = model.measures.filter((m) => (only ? only.has(m.id) : !isHeld(m))),
     stages: MeasureLayer[][] =
       order === "layer"
-        ? [["component"], ["system"], ["tolerant"]]
-        : [["component", "system", "tolerant"]];
+        ? [["component"], ["system"]]
+        : [["component", "system"]];
   let current = base,
     stage = 0;
   while (steps.length < limit && stage < stages.length) {
@@ -1436,7 +1436,9 @@ export function sweetRoute(
 
   const anyHeld = model.measures.some(isHeld),
     common = { target, robust, from };
-  if (Math.abs(from - robust) <= 5e-5)
+  // 已经在甜点上：刚好在稳健目标上，或只高出不到 0.25 个百分点。措施是一项一项加的，
+  // 走上来时难免略微越过；这点余量不值得再建议去掉措施、放宽参数。
+  if (from >= robust - 5e-5 && from <= robust + 0.0025)
     return {
       ...common,
       direction: "hold",

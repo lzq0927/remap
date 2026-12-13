@@ -90,10 +90,20 @@ interface SlotInfo {
   /** 本窗口模型里实际发生的次数（已扣除停机时间）。 */
   observedEvents: number;
   budgetHours: number;
+  /** 每周的损失预算，小时。 */
+  weeklyBudgetHours: number;
   usage: number;
   /** 占全部故障损失的比例。 */
   share: number;
   tone: Tone;
+  /** 对照模式下的改进后（第 3 步方案生效后）结果。 */
+  after?: {
+    availability: number;
+    weeklyLossHours: number;
+    weeklyEvents: number;
+    mttrHours: number;
+    usage: number;
+  };
 }
 
 const T = ({
@@ -175,6 +185,8 @@ const Link = ({
 interface TopoContext {
   slots: Record<DiagramSlot, SlotInfo | null>;
   active: DiagramView;
+  /** 现状与改进后对照：标记写三行，每行“现状 → 改进后”。 */
+  compare: boolean;
   onSelect?: (moduleId: string) => void;
   bind: ReturnType<typeof useTooltip>["bind"];
   describe: (info: SlotInfo) => string;
@@ -207,7 +219,16 @@ function Hit({ slot, children }: { slot: DiagramSlot; children: ReactNode }) {
     </g>
   );
 }
-/** 标记：第一行可用度与目标，第二行周损失与连续运行的故障频次。 */
+/** 故障频次的“现状 → 改进后”：两边单位相同时只在后面写一次单位。 */
+const rateChange = (before: number, after: number) =>
+  before >= 0.95 && after >= 0.95
+    ? [count(before, 1), count(after, 1) + " 次/周"]
+    : [rateText(before), rateText(after)];
+/**
+ * 标记。目标视图：第一行目标可用度，第二行损失预算。
+ * 现状 / 设计后视图：第一行可用度与目标，第二行周损失与连续运行的故障频次。
+ * 对照模式：可用度、周损失、故障频次各一行，每行“现状 → 改进后”。
+ */
 function Tag({
   x,
   y,
@@ -221,6 +242,51 @@ function Tag({
 }) {
   const { slots, active } = useContext(Topo),
     info = slots[slot];
+  if (info?.after) {
+    const after = info.after,
+      rates = rateChange(info.weeklyEvents, after.weeklyEvents),
+      rows: [string, string, string][] = [
+        ["可用度", percent(info.availability), percent(after.availability)],
+        ["周损失", hours(info.weeklyLossHours), hours(after.weeklyLossHours)],
+        ["频次", rates[0], rates[1]],
+      ],
+      top = y - 4;
+    return (
+      <g>
+        <rect
+          className="rw-topo-tag"
+          x={x}
+          y={top}
+          width={w}
+          height={48}
+          rx={6}
+          fill="#fff"
+          stroke="#aab6c6"
+        />
+        <circle
+          cx={x + w - 11}
+          cy={top + 11}
+          r={4.5}
+          fill={toneColors[info.tone].dot}
+        />
+        {rows.map(([label, before, now], index) => (
+          <text
+            key={label}
+            x={x + 9}
+            y={top + 14 + index * 13.5}
+            fontSize={11}
+            fill={muted}
+          >
+            {label} <tspan fill={ink}>{before}</tspan>
+            {" → "}
+            <tspan fontWeight={700} fill={ink}>
+              {now}
+            </tspan>
+          </text>
+        ))}
+      </g>
+    );
+  }
   if (!info)
     return (
       <g>
@@ -266,7 +332,7 @@ function Tag({
             </tspan>
           </text>
           <T x={x + 10} y={y + 33} size={11} fill={muted}>
-            损失预算 {hours(info.budgetHours)}
+            每周损失预算 {hours(info.weeklyBudgetHours)}
           </T>
         </>
       ) : (
@@ -424,7 +490,10 @@ export default function ArchitectureDiagram({
   hint,
   onSelect,
   actions,
+  compare = false,
 }: {
+  /** 在现状视图上同时标出改进后（第 3 步方案生效后）的结果。 */
+  compare?: boolean;
   /** 可切换的视图；第一个为默认。 */
   views: DiagramView[];
   title: string;
@@ -437,8 +506,13 @@ export default function ArchitectureDiagram({
     tooltip = useTooltip();
   const active = views.includes(view) ? view : views[0],
     assessed = active === "design" ? analysis.design : analysis.baseline,
+    // 对照只在现状视图上做：每个标记同时写现状和改进后
+    comparing = compare && active === "baseline",
     { allocation } = analysis,
     system = assessed.system,
+    // 第 3 步方案生效后的系统结果：目标视图的固定损耗、对照模式的“改进后”都取它
+    done = analysis.design.system,
+    weeklyBudget = (allocation.lossHours * 168) / model.scenario.hours,
     target = model.scenario.target,
     // 光模块每卡折合的只数取自放在这个位置的模块，不写死
     opticalCount = model.modules
@@ -458,7 +532,24 @@ export default function ArchitectureDiagram({
       rate = parts.reduce((sum, m) => sum + m.rate, 0),
       targetLoad = budgets.reduce((sum, m) => sum + m.load, 0),
       usage = targetLoad > 0 ? load / targetLoad : load > 0 ? Infinity : 0;
+    const after = (() => {
+      if (!comparing) return undefined;
+      const done = analysis.design.modules.filter((m) => ids.includes(m.id)),
+        doneLoad = done.reduce((sum, m) => sum + m.load, 0),
+        doneRate = done.reduce((sum, m) => sum + m.rate, 0);
+      return {
+        availability: 1 / (1 + doneLoad),
+        weeklyLossHours:
+          (done.reduce((sum, m) => sum + m.lossHours, 0) * 168) /
+          model.scenario.hours,
+        weeklyEvents: doneRate * 168,
+        mttrHours: doneRate > 0 ? doneLoad / doneRate : 0,
+        usage:
+          targetLoad > 0 ? doneLoad / targetLoad : doneLoad > 0 ? Infinity : 0,
+      };
+    })();
     return {
+      after,
       ids,
       name,
       availability: 1 / (1 + load),
@@ -473,9 +564,14 @@ export default function ArchitectureDiagram({
       weeklyEvents: rate * 168,
       observedEvents: parts.reduce((sum, m) => sum + m.events, 0),
       budgetHours: budgets.reduce((sum, m) => sum + m.lossHours, 0),
+      weeklyBudgetHours: budgets.reduce(
+        (sum, m) => sum + m.lossHoursPerWeek,
+        0,
+      ),
       usage,
       share: parts.reduce((sum, m) => sum + m.share, 0),
-      tone: active === "target" ? "idle" : toneOf(usage),
+      // 对照时圆点看改进后是否在预算内
+      tone: active === "target" ? "idle" : toneOf(after ? after.usage : usage),
     };
   };
   const slots = Object.fromEntries(
@@ -497,7 +593,9 @@ export default function ArchitectureDiagram({
   const describe = (info: SlotInfo) =>
     active === "target"
       ? `${info.name}，目标可用度 ${percent(info.targetAvailability)}，损失预算 ${hours(info.budgetHours)}`
-      : `${info.name}，${viewNames[active]}可用度 ${percent(info.availability)}，目标 ${percent(info.targetAvailability)}，${usageLabel(info.usage)}`;
+      : info.after
+        ? `${info.name}，可用度现状 ${percent(info.availability)}、改进后 ${percent(info.after.availability)}，目标 ${percent(info.targetAvailability)}；周损失 ${hours(info.weeklyLossHours)} → ${hours(info.after.weeklyLossHours)}；故障频次 ${rateText(info.weeklyEvents)} → ${rateText(info.after.weeklyEvents)}`
+        : `${info.name}，${viewNames[active]}可用度 ${percent(info.availability)}，目标 ${percent(info.targetAvailability)}，${usageLabel(info.usage)}`;
   // 目标视图只给目标和预算：现状要到第 2 步评估才出现
   const details = (info: SlotInfo) =>
     active === "target" ? (
@@ -534,13 +632,30 @@ export default function ArchitectureDiagram({
         </strong>
         <span>损失 / 预算</span>
         <strong>{usageLabel(info.usage)}</strong>
-        <span>与分配预算相比</span>
+        <span>{info.after ? "现状与分配预算相比" : "与分配预算相比"}</span>
+        {info.after && (
+          <>
+            <strong>
+              {percent(info.after.availability)} ·{" "}
+              {hours(info.after.weeklyLossHours)} / 周
+            </strong>
+            <span>改进后可用度 · 周损失</span>
+            <strong>
+              {rateText(info.after.weeklyEvents)} ·{" "}
+              {duration(info.after.mttrHours)}
+            </strong>
+            <span>改进后故障频次 · 单次等效损失</span>
+            <strong>{usageLabel(info.after.usage)}</strong>
+            <span>改进后与分配预算相比</span>
+          </>
+        )}
       </>
     );
 
   const context: TopoContext = {
     slots,
     active,
+    compare: comparing,
     onSelect,
     bind: tooltip.bind,
     describe,
@@ -1093,12 +1208,16 @@ export default function ArchitectureDiagram({
             <T x={776} y={648} fill="#475467">
               {active === "target"
                 ? "第一行：分配给该模块的目标可用度"
-                : `第一行：模块${active === "design" ? "设计后" : "现状"}可用度 → 分配给它的目标`}
+                : comparing
+                  ? "每行都是“现状 → 改进后”（改进后 = 第 3 步方案生效后）"
+                  : `第一行：模块${active === "design" ? "设计后" : "现状"}可用度 → 分配给它的目标`}
             </T>
             <T x={776} y={670} fill="#475467">
               {active === "target"
-                ? "第二行：每个窗口的损失预算"
-                : "第二行：每周损失小时 · 连续运行一周的故障频次"}
+                ? "第二行：每周的损失预算"
+                : comparing
+                  ? "可用度 · 每周损失小时 · 连续运行一周的故障频次"
+                  : "第二行：每周损失小时 · 连续运行一周的故障频次"}
             </T>
             {active === "target" ? (
               <T x={776} y={692} fill="#475467">
@@ -1107,13 +1226,13 @@ export default function ArchitectureDiagram({
             ) : (
               <g>
                 <T x={776} y={692} fill="#475467">
-                  圆点：
+                  {comparing ? "圆点（改进后）：" : "圆点："}
                 </T>
                 {(
                   [
-                    ["good", "预算内", 822],
-                    ["warn", "略超（1.2 倍内）", 888],
-                    ["bad", "超预算", 1012],
+                    ["good", "预算内", comparing ? 882 : 822],
+                    ["warn", "略超（1.2 倍内）", comparing ? 948 : 888],
+                    ["bad", "超预算", comparing ? 1072 : 1012],
                   ] as const
                 ).map(([tone, label, x]) => (
                   <g key={tone}>
@@ -1124,7 +1243,9 @@ export default function ArchitectureDiagram({
                   </g>
                 ))}
                 <T x={776} y={715} fill="#475467">
-                  器件底色：每周损失（渐变）
+                  {comparing
+                    ? "器件底色：现状每周损失"
+                    : "器件底色：每周损失（渐变）"}
                 </T>
                 {[...heatSteps].reverse().map((step, i) => (
                   <g key={step.label}>
@@ -1217,19 +1338,36 @@ export default function ArchitectureDiagram({
               <Box x={434} y={856} w={410} h={100} dashed />
               <T x={450} y={880} size={14} weight={650}>
                 {system.reserve > 0
-                  ? "冗余预留与公共开销 · 降级调度预留、保存检查点、在线检测"
+                  ? "备卡冗余与公共开销 · 容错备卡、保存检查点"
                   : "公共开销 · 保存检查点与在线检测"}
               </T>
               <T x={450} y={906} fill={muted}>
-                与故障无关，占运行时间 {percent(system.overhead)}
-                {system.reserve > 0 &&
-                  `（其中冗余预留 ${percent(system.reserve)}）`}
+                {active === "target"
+                  ? `与故障无关，按第 3 步方案占运行时间 ${percent(done.overhead)}` +
+                    (done.reserve > 0
+                      ? `（其中备卡冗余 ${percent(done.reserve, 1)}）`
+                      : "")
+                  : comparing
+                    ? `与故障无关，占运行时间 ${percent(system.overhead)} → ${percent(done.overhead)}` +
+                      (system.reserve > 0
+                        ? `（备卡 ${percent(system.reserve, 1)} → ${percent(done.reserve, 1)}）`
+                        : "")
+                    : `与故障无关，占运行时间 ${percent(system.overhead)}` +
+                      (system.reserve > 0
+                        ? `（其中备卡冗余 ${percent(system.reserve, 1)}）`
+                        : "")}
               </T>
               <text x={450} y={936} fontSize={15} fontWeight={700} fill={ink}>
-                {hours(system.overheadLossHours)}
-                <tspan fontSize={12} fontWeight={400} fill={muted}>
-                  {" / 预算 " + hours(allocation.overheadLossHours)}
-                </tspan>
+                {active === "target"
+                  ? "预算 " + hours(allocation.overheadLossHours)
+                  : comparing
+                    ? `${hours(system.overheadLossHours)} → ${hours(done.overheadLossHours)}`
+                    : hours(system.overheadLossHours)}
+                {active !== "target" && (
+                  <tspan fontSize={12} fontWeight={400} fill={muted}>
+                    {" / 预算 " + hours(allocation.overheadLossHours)}
+                  </tspan>
+                )}
               </text>
             </g>
             <g role="group" aria-label="系统合计">
@@ -1245,18 +1383,25 @@ export default function ArchitectureDiagram({
                 训练集群 · {scale(model.scenario.cards)}（各部分串联）
               </T>
               <text x={872} y={914} fontSize={22} fontWeight={700} fill={ink}>
-                {percent(active === "target" ? target : system.availability)}
+                {active === "target"
+                  ? percent(target)
+                  : comparing
+                    ? `${percent(system.availability)} → ${percent(done.availability)}`
+                    : percent(system.availability)}
                 <tspan fontSize={12.5} fontWeight={400} fill={muted}>
                   {active === "target"
                     ? "　系统目标"
-                    : `　${viewNames[active]} → 目标 ${percent(target)}`}
+                    : comparing
+                      ? `　现状 → 改进后 · 目标 ${percent(target)}`
+                      : `　${viewNames[active]} → 目标 ${percent(target)}`}
                 </tspan>
               </text>
               <T x={872} y={940} fill="#475467">
-                周损失 {hours((system.lossHours * 168) / model.scenario.hours)}{" "}
-                / 预算{" "}
-                {hours((allocation.lossHours * 168) / model.scenario.hours)} ·{" "}
-                {rateText(system.rate * 168)}
+                {active === "target"
+                  ? `每周损失预算 ${hours(weeklyBudget)}`
+                  : comparing
+                    ? `周损失 ${hours(system.lossHoursPerWeek)} → ${hours(done.lossHoursPerWeek)}（预算 ${hours(weeklyBudget)}）· 频次 ${rateChange(system.rate * 168, done.rate * 168).join(" → ")}`
+                    : `周损失 ${hours(system.lossHoursPerWeek)} / 预算 ${hours(weeklyBudget)} · ${rateText(system.rate * 168)}`}
               </T>
             </g>
           </svg>
@@ -1270,7 +1415,9 @@ export default function ArchitectureDiagram({
             const text =
               active === "target"
                 ? `目标 ${percent(info.targetAvailability)} · 预算 ${hours(info.budgetHours)}`
-                : `${percent(info.availability)} → 目标 ${percent(info.targetAvailability)} · ${fit(info.fitPerCard)} FIT · 损失 ${hours(info.lossHours)} / ${hours(info.budgetHours)}`;
+                : info.after
+                  ? `可用度 ${percent(info.availability)} → ${percent(info.after.availability)} · 周损失 ${hours(info.weeklyLossHours)} → ${hours(info.after.weeklyLossHours)} · 频次 ${rateChange(info.weeklyEvents, info.after.weeklyEvents).join(" → ")}（现状 → 改进后）· ${fit(info.fitPerCard)} FIT`
+                  : `${percent(info.availability)} → 目标 ${percent(info.targetAvailability)} · ${fit(info.fitPerCard)} FIT · 损失 ${hours(info.lossHours)} / ${hours(info.budgetHours)}`;
             return onSelect ? (
               <button
                 key={module.id}
