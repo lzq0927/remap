@@ -26,8 +26,10 @@ export const verificationLimits = {
 
 /** 一次验证预计要模拟的故障事件数，用于在运行前拒绝过大的仿真。 */
 export function expectedSimulationEvents(model: CoreModel, trials: number) {
-  const perWindow = (parameters: ResolvedParameters) =>
-    assess(model, parameters).system.events;
+  const events = (system: Assessment["system"]) =>
+      system.events + system.slowEvents,
+    perWindow = (parameters: ResolvedParameters) =>
+      events(assess(model, parameters).system);
   let total =
     trials *
     (perWindow(applyMeasures(model, new Set())) +
@@ -36,12 +38,12 @@ export function expectedSimulationEvents(model: CoreModel, trials: number) {
     for (const cards of new Set([...studyScales, model.scenario.cards])) {
       const scaled = modelAtScale(model, cards);
       if (cards !== model.scenario.cards)
-        total += trials * assess(scaled).system.events;
+        total += trials * events(assess(scaled).system);
       for (const d of model.requirements.domains.filter(
         (d) => d.targetAvailability !== null,
       ))
         total +=
-          trials * assess(domainModel(scaled, d.moduleIds)).system.events;
+          trials * events(assess(domainModel(scaled, d.moduleIds)).system);
     }
   return total;
 }
@@ -150,11 +152,12 @@ export function simulate(
       }
       clock += gap;
       uptimeTotal += gap;
-      events++;
       const pick = random() * totalRate;
       let index = 0;
       while (index < cumulative.length - 1 && cumulative[index] < pick) index++;
       const { mode, module } = modes[index];
+      // 故障次数和 MTBF 只数打断任务的故障，与解析评估的口径一致；亚健康的损失照常计入
+      if (mode.kind !== "slow") events++;
       // 检出，或漏检后被兜底发现；然后沿恢复阶梯逐级尝试，失败才升级。
       // 各段时间已乘该段的影响范围，合计为等效停机时间。
       let stopped =

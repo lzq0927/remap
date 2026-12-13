@@ -1169,9 +1169,21 @@ export function ComputationTrace({
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={3}>故障损失合计</td>
-              <td className="is-num">{frequency(system.ratePerWeek)}</td>
-              <td className="is-num">{duration(system.mttrHours)}</td>
+              <td colSpan={3}>
+                故障损失合计{system.slowRatePerWeek > 0 ? "（含亚健康）" : ""}
+              </td>
+              {/* 这张表逐行列出全部故障模式，合计行也把亚健康算在内，三列才能对上 */}
+              <td className="is-num">
+                {frequency(system.ratePerWeek + system.slowRatePerWeek)}
+              </td>
+              <td className="is-num">
+                {duration(
+                  system.ratePerWeek + system.slowRatePerWeek > 0
+                    ? (system.load * 168) /
+                        (system.ratePerWeek + system.slowRatePerWeek)
+                    : 0,
+                )}
+              </td>
               <td className="is-num">{system.load.toFixed(4)}</td>
               <td className="is-num">
                 {hours(system.failureLossHoursPerWeek)}

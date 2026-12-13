@@ -128,7 +128,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
       breakevenSuccess: 0,
       structural: false,
     });
-    expect(level(design, "elastic").value).toBeCloseTo(0.0212, 3);
+    expect(level(design, "elastic").value).toBeCloseTo(0.0219, 3);
     expect(level(design, "elastic").value).toBeGreaterThan(
       level(design, "restart").value,
     );

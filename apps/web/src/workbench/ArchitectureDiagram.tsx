@@ -1126,7 +1126,7 @@ export default function ArchitectureDiagram({
             <Hit slot="optical">
               <Box x={760} y={470} w={492} h={118} stroke="#cbd6e6" />
               <T x={776} y={492} size={13} weight={650} fill={network}>
-                光模块{opticalUnits}
+                光模块与光链路{opticalUnits}
               </T>
               <rect
                 x={776}

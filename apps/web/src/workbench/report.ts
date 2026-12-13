@@ -250,7 +250,7 @@ ${table(
       ];
     }),
 )}
-<p>每卡故障率 ${fit(baseline.system.fitPerCard)} FIT，系统故障频次 ${escape(frequency(baseline.system.ratePerWeek))}（MTBF ${duration(baseline.system.mtbfHours)}），单次等效损失 ${duration(baseline.system.mttrHours)}，每周损失 ${hours(baseline.system.lossHoursPerWeek)}；窗口内约 ${count(baseline.system.events, 1)} 次故障，损失 ${hours(baseline.system.lossHours)}。</p>
+<p>每卡故障率 ${fit(baseline.system.fitPerCard)} FIT，系统故障频次 ${escape(frequency(baseline.system.ratePerWeek))}（MTBF ${duration(baseline.system.mtbfHours)}${baseline.system.slowRatePerWeek > 0 ? `；只数打断任务的故障，另有亚健康 ${escape(frequency(baseline.system.slowRatePerWeek))}` : ""}），单次等效损失 ${duration(baseline.system.mttrHours)}，每周损失 ${hours(baseline.system.lossHoursPerWeek)}；窗口内约 ${count(baseline.system.events, 1)} 次故障，损失 ${hours(baseline.system.lossHours)}。</p>
 <div class="formula">每周损失 = 故障频次 × 单次等效损失；单次等效损失 = κ·[ c·t检出 + (1−c)·t发现 + Σₖ 到达ₖ·(pₖ·tₖ + (1−pₖ)·fₖ)·κₖ + 回滚重算 ]</div>
 ${table(
   [

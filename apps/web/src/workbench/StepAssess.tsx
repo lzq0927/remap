@@ -309,6 +309,7 @@ export default function StepAssess() {
   const system = baseline.system,
     ranked = [...baseline.modules].sort((a, b) => b.lossHours - a.lossHours),
     byFit = [...baseline.modules].sort((a, b) => b.fitPerCard - a.fitPerCard),
+    totalFit = baseline.modules.reduce((sum, m) => sum + m.fitPerCard, 0),
     scaleMax = Math.max(
       ...baseline.modules.map((m) => m.lossHoursPerWeek),
       ...allocation.modules.map((m) => m.lossHoursPerWeek),
@@ -334,12 +335,16 @@ export default function StepAssess() {
           [
             "故障频次",
             frequency(system.ratePerWeek),
-            `每连续运行一周；系统 MTBF ${duration(system.mtbfHours)}`,
+            system.slowRatePerWeek > 0
+              ? `每连续运行一周打断任务的故障；系统 MTBF ${duration(system.mtbfHours)}。另有亚健康 ${frequency(system.slowRatePerWeek)}，不打断任务`
+              : `每连续运行一周；系统 MTBF ${duration(system.mtbfHours)}`,
           ],
           [
             "单次等效损失",
             duration(system.mttrHours),
-            "平均每次故障损失的时间（等效 MTTR）",
+            system.slowRatePerWeek > 0
+              ? "全部故障损失摊到每次中断上（等效 MTTR），亚健康降速的损失也在里面"
+              : "平均每次故障损失的时间（等效 MTTR）",
           ],
           [
             "每周损失",
@@ -349,7 +354,9 @@ export default function StepAssess() {
           [
             "每卡故障率",
             fit(system.fitPerCard) + " FIT",
-            "各故障模式折算到每张卡后相加",
+            system.slowRatePerWeek > 0
+              ? "打断任务的故障模式折算到每张卡后相加，不含亚健康"
+              : "各故障模式折算到每张卡后相加",
           ],
           [
             "现状可用度",
@@ -389,13 +396,13 @@ export default function StepAssess() {
       <div className="rw-grid is-half">
         <RankBars
           title="失效率排名：谁坏得最多"
-          hint="每卡 FIT 及其占全部故障率的比例。排在前面的是降低故障频次（组件级高可用）的重点对象。"
+          hint="每卡 FIT（含亚健康）及其占全部故障率的比例。排在前面的是降低故障频次（组件级高可用）的重点对象。"
           rows={byFit.slice(0, 6).map((m) => ({
             id: m.id,
             name: m.name,
             value: m.fitPerCard,
             text: fit(m.fitPerCard) + " FIT",
-            share: system.fitPerCard > 0 ? m.fitPerCard / system.fitPerCard : 0,
+            share: totalFit > 0 ? m.fitPerCard / totalFit : 0,
           }))}
         />
         <RankBars

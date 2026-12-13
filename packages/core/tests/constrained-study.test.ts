@@ -38,7 +38,13 @@ describe("已知域级约束的五规模评估", () => {
       (1 - 4 / 604) / (1 + (1 / 0.63 - 1) + (1 / 0.6 - 1)),
       12,
     );
-    expect(a.baseline.system.fitPerCard).toBeCloseTo(1700 / 0.3, 8);
+    // 全部故障模式合计 1700 / 0.3 FIT；系统的每卡 FIT 只数打断任务的故障，亚健康另计
+    const slowFit = a.baseline.modules
+      .flatMap((m) => m.modes)
+      .filter((m) => m.kind === "slow")
+      .reduce((sum, m) => sum + m.fitPerCard, 0);
+    expect(slowFit).toBeGreaterThan(0);
+    expect(a.baseline.system.fitPerCard + slowFit).toBeCloseTo(1700 / 0.3, 8);
     for (const [id, frequency] of [
       ["hbm", 71.4],
       ["aicore", 5.6644],

@@ -177,7 +177,8 @@ export function systemStageValues(
     rates = new Map(
       result.modules.flatMap((m) => m.modes).map((m) => [m.id, m.rate]),
     ),
-    totalRate = result.system.rate,
+    // 这里要的是全部故障（含亚健康）的次数：亚健康也走恢复链上的环节
+    totalRate = [...rates.values()].reduce((sum, rate) => sum + rate, 0),
     availability = (modes: ResolvedParameters["modes"]) =>
       assess(model, { ...parameters, modes }).system.availability,
     current = result.system.availability,

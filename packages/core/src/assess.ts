@@ -597,13 +597,19 @@ export interface Assessment {
     overheadLossHours: number;
     failureLossHours: number;
     lossHours: number;
+    /** 以下几项只数会打断任务的故障（硬故障与静默故障）；亚健康不中断任务，次数见 slowRatePerWeek。 */
     fitPerCard: number;
     rate: number;
     mtbfHours: number;
+    /** 单次等效损失：全部故障损失（含亚健康降速折算的损失）摊到每次中断上，ρ = MTTR / MTBF。 */
     mttrHours: number;
     events: number;
     ratePerWeek: number;
     eventsPerWeek: number;
+    /** 亚健康（不中断任务）每连续运行一周发生的次数。 */
+    slowRatePerWeek: number;
+    /** 评估窗口内的亚健康次数。 */
+    slowEvents: number;
     lossHoursPerWeek: number;
     failureLossHoursPerWeek: number;
     /** 运行时间占比 1 / (1 + ρ)：窗口里真正在运行的时间比例。 */
@@ -650,8 +656,11 @@ export function assess(
       mttrHours = lossPerEvent(mode);
     return { mode, fitPerCard, rate, mttrHours, load: rate * mttrHours };
   });
+  // 系统的故障频次、MTBF 只数会打断任务的故障（硬故障与静默故障）；亚健康不中断任务，次数另计。
+  const interrupting = raw.filter((r) => r.mode.kind !== "slow");
   const load = raw.reduce((sum, r) => sum + r.load, 0),
-    rate = raw.reduce((sum, r) => sum + r.rate, 0),
+    rate = interrupting.reduce((sum, r) => sum + r.rate, 0),
+    slowRate = raw.reduce((sum, r) => sum + r.rate, 0) - rate,
     uptime = hours / (1 + load);
   const modes: ModeResult[] = raw.map((r) => ({
     id: r.mode.id,
@@ -721,13 +730,15 @@ export function assess(
       overheadLossHours: overhead * uptime,
       failureLossHours: load * uptime,
       lossHours: hours * (1 - availability),
-      fitPerCard: modes.reduce((sum, m) => sum + m.fitPerCard, 0),
+      fitPerCard: interrupting.reduce((sum, r) => sum + r.fitPerCard, 0),
       rate,
       mtbfHours: rate > 0 ? 1 / rate : Infinity,
       mttrHours: rate > 0 ? load / rate : 0,
       events: rate * uptime,
       ratePerWeek: rate * 168,
       eventsPerWeek: rate * uptime * week,
+      slowRatePerWeek: slowRate * 168,
+      slowEvents: slowRate * uptime,
       lossHoursPerWeek: hours * (1 - availability) * week,
       failureLossHoursPerWeek: load * uptime * week,
       runShare: 1 / (1 + load),

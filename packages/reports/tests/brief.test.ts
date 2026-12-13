@@ -41,24 +41,22 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     const model = underplanned(),
       brief = buildBrief("保守方案", model, analyze(model), null),
       texts = textsOf(brief);
-    expect(brief.slides[1].title).toContain("距目标还差 2.01 pp");
-    expect(texts).toContain("60.10%");
-    expect(texts).toContain("92.99%");
+    expect(brief.slides[1].title).toContain("距目标还差 0.77 pp");
+    expect(texts).toContain("60.01%");
+    expect(texts).toContain("94.23%");
     // 一轮推荐不加机制、只调参数：结论页和路线页都写明调哪个参数、调到多少
     expect(texts).toContain(
-      "不用再加机制，调整 1 个参数可达 95.03%：静默故障在线检测检出率 80% → 92.5%。",
+      "不用再加机制，调整 1 个参数可达 95.28%：静默故障在线检测检出率 80% → 90.5%。",
     );
     expect(brief.slides[2].title).toBe(
-      "路线：当前方案到 93.0%，不加机制、调整 1 个参数可达标",
+      "路线：当前方案到 94.2%，不加机制、调整 1 个参数可达标",
     );
-    expect(brief.slides[3].title).toContain(
-      "只把“AICore 静默故障压测”做到头也只到",
-    );
-    expect(texts).toContain("漏检后发现占 74%，进程重调度占 13%");
-    // 设计甜点页：没到稳健目标时给出加码参数、补措施的路线
+    expect(brief.slides[3].title).toContain("只把“容错组网”做到头也只到");
+    expect(texts).toContain("漏检后发现占 64%，进程重调度占 18%");
+    // 设计甜点页：没到稳健目标时给出加码参数的路线
     const sweet = brief.slides.find((s) => s.title.startsWith("设计甜点"))!;
     expect(sweet.title).toBe(
-      "设计甜点：启用 2 项、加码 1 个参数，可从 93.0% 提到 96.4%，达到稳健目标",
+      "设计甜点：加码 4 个参数，可从 94.2% 提到 96.0%，达到稳健目标",
     );
   });
   it("默认场景：两段各提升多少由模型算出，图元都落在画布内", () => {
@@ -66,37 +64,41 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       brief = buildBrief("默认场景", model, analyze(model), null);
     expect(brief.slides.length).toBeGreaterThanOrEqual(10);
     expect(brief.slides[1].title).toBe(
-      "结论：11 项措施可把可用度从 60.1% 提到 95.5%，达到目标",
+      "结论：12 项措施可把可用度从 60.0% 提到 95.8%，达到目标",
     );
     const texts = textsOf(brief);
-    expect(texts).toContain("60.10%");
-    expect(texts).toContain("95.50%");
+    expect(texts).toContain("60.01%");
+    expect(texts).toContain("95.80%");
+    // 路线页按证据状态分步：用户方案的 11 项只到 94.3%，补上“漏检静默故障定期校验”才过 95%
+    expect(brief.slides[2].title).toBe(
+      "路线：已有证据或已立项的 11 项只到 94.3%，补上 1 项后达到 95.8%",
+    );
     expect(texts).toContain("待运行独立验证");
     // 组件级 → 系统级（备卡冗余归在系统级）：结论页、分段页和组合收益页用同一组数
     expect(brief.slides.map((s) => s.title)).toContain(
-      "先升 MTBF 再降 MTTR：组件级 +16.99 pp，系统级 +18.42 pp",
+      "先升 MTBF 再降 MTTR：组件级 +15.24 pp，系统级 +20.55 pp",
     );
     expect(texts).toContain(
-      "先升 MTBF：组件级高可用 4 项把 MTBF 从 14.1 分钟 提到 51.1 分钟，可用度到 77.09%（+16.99 pp）。",
+      "先升 MTBF：组件级高可用 4 项把 MTBF 从 17 分钟 提到 51 分钟，可用度到 75.25%（+15.24 pp）。",
     );
     expect(texts).toContain(
-      "再降 MTTR、减备卡：系统级高可用机制 7 项把单次等效损失从 6.2 分钟 缩到 84 秒，备卡冗余 13.00% → 1.80%，可用度到 95.50%（+18.42 pp）。",
+      "再降 MTTR、减备卡：系统级高可用机制 8 项把单次等效损失从 7.6 分钟 缩到 74 秒，备卡冗余 13.00% → 1.80%，可用度到 95.80%（+20.55 pp）。",
     );
     expect(texts).not.toContain("冗余预留");
     const combined = brief.slides.find((slide) =>
       slide.title.startsWith("组合收益"),
     )!;
     expect(combined.title).toBe(
-      "组合收益：组件级 +16.99 pp，系统级 +18.42 pp，逐项叠加到 95.50%",
+      "组合收益：组件级 +15.24 pp，系统级 +20.55 pp，逐项叠加到 95.80%",
     );
     // 进程重调度一直在用、参数不改进：写“保持”，不写“30% → 30%”
     expect(texts).toContain("进程重调度成功率保持 30%");
     expect(texts).not.toContain("30% → 30%");
-    expect(texts).toContain("漏检后发现占 49%，进程重调度占 26%");
-    // 设计甜点页：到稳健目标还要补一项措施
+    expect(texts).toContain("漏检后发现占 41%，进程重调度占 30%");
+    // 设计甜点页：到稳健目标不用补措施，加码两个参数
     const sweet = brief.slides.find((s) => s.title.startsWith("设计甜点"))!;
     expect(sweet.title).toBe(
-      "设计甜点：启用 1 项，可从 95.5% 提到 96.1%，达到稳健目标",
+      "设计甜点：加码 2 个参数，可从 95.8% 提到 96.0%，达到稳健目标",
     );
     const sweetTable = sweet.prims.find((p) => p.t === "table")!;
     expect(sweetTable.t === "table" && sweetTable.rows[0][0]).toBe("1");
@@ -125,10 +127,10 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     const model = reachingModel(),
       analysis = analyze(model),
       brief = buildBrief("达标方案", model, analysis, null);
-    expect(analysis.design.system.availability).toBeCloseTo(0.9503, 3);
+    expect(analysis.design.system.availability).toBeCloseTo(0.9528, 3);
     expect(analysis.recommendation.kind).toBe("met");
     expect(brief.slides[1].title).toBe(
-      "结论：11 项措施可把可用度从 60.1% 提到 95.0%，达到目标",
+      "结论：12 项措施可把可用度从 60.0% 提到 95.3%，达到目标",
     );
     expect(brief.slides[3].title).toMatch(
       /^关键立项点：“容错组网”的备卡冗余不超过 \d+(\.\d+)?%$/,
@@ -137,12 +139,12 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     const combined = brief.slides.find((slide) =>
       slide.title.startsWith("组合收益"),
     )!;
-    expect(combined.title).toMatch(/逐项叠加到 95\.03%$/);
-    // 补措施的达标方案：路线页按证据状态分步，已立项的 11 项不够，补上设计假设的 1 项后达标
+    expect(combined.title).toMatch(/逐项叠加到 95\.28%$/);
+    // 补措施的达标方案：路线页按证据状态分步，已立项的 11 项不够，补上设计假设的 2 项后达标
     const added = addedModel(),
       addedBrief = buildBrief("补措施", added, analyze(added), null);
     expect(addedBrief.slides[2].title).toBe(
-      "路线：已有证据或已立项的 11 项只到 93.0%，补上 1 项后达到 95.5%",
+      "路线：已有证据或已立项的 11 项只到 88.6%，补上 2 项后达到 95.4%",
     );
     expect(
       addedBrief.slides[2].prims
@@ -154,7 +156,7 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     );
     const html = briefHtml(brief);
     expect(html.match(/class="b-slide"/g)).toHaveLength(brief.slides.length);
-    expect(html).toContain("95.03%");
+    expect(html).toContain("95.28%");
     const pptx = await briefPptx(brief),
       zip = await JSZip.loadAsync(
         (await pptx.write({ outputType: "nodebuffer" })) as Buffer,
@@ -164,7 +166,7 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       );
     expect(slides).toHaveLength(brief.slides.length);
     const first = await zip.file("ppt/slides/slide2.xml")!.async("string");
-    expect(first).toContain("95.0%");
+    expect(first).toContain("95.3%");
     // 详细报告开头带同一套汇报页，后面保留全部明细表
     const report = buildReport("达标方案", model, analysis, null);
     expect(report.match(/class="b-slide"/g)).toHaveLength(brief.slides.length);

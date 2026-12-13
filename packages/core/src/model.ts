@@ -153,7 +153,7 @@ export const diagramSlotNames: Record<DiagramSlot, string> = {
   node: "计算节点与板级",
   l1: "IO Die 与 L1 互联刀片",
   l2: "L2 / Leaf / Spine 与网卡",
-  optical: "光模块",
+  optical: "光模块与光链路",
   storage: "共享存储",
   power: "柜级供电与冷却",
   "site-power": "机房供配电",
