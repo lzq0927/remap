@@ -24,6 +24,8 @@ import { api, isStatic } from "../api";
 import {
   allocationMethodInfo,
   analyze,
+  auditRecoveryRoute,
+  correctRecoveryRoute,
   targetAtScale,
   targetFromCurve,
   type Analysis,
@@ -199,6 +201,8 @@ export default function Workbench({
           : "bad";
   // 结论按步骤逐步揭示：第 1 步只看目标，第 2 步才出现现状，第 3 步起才出现设计后和验证结论。
   // 基础库不属于某一步，按全部可见处理。
+  // 2026-12-13 之前建的任务里，弹性恢复还是“成功后再走 CKPT 回滚”的旧走法
+  const oldRoute = auditRecoveryRoute(model);
   const showCurrent = library || step >= 1,
     showDesign = library || step >= 2;
   const summaries: { text: string; tone: Tone }[] = [
@@ -604,6 +608,35 @@ export default function Workbench({
           <p className="rw-alert is-bad" role="alert">
             {error}
           </p>
+        )}
+
+        {oldRoute.length > 0 && (
+          <section className="rw-advice is-warn" aria-label="恢复链走法待更新">
+            <div>
+              <strong>
+                这个任务保存的恢复链还是旧走法：弹性恢复成功后再走 CKPT
+                回滚、失败转人工（{oldRoute.length} 个故障模式）。
+              </strong>
+              <p>
+                按旧走法，弹性恢复成功后还要回滚，省不下时间，收益会算成很小甚至为负。现在的走法是弹性恢复成功即恢复（不回滚、不重算），失败才走
+                CKPT
+                回滚。改了之后可用度会变，已有的验证结果需要重新运行；只改走法，不动措施的启用状态和参数——要连默认十项措施一起换，用右上角“更多操作
+                → 恢复默认场景”。
+              </p>
+            </div>
+            <button
+              className="rw-button is-primary"
+              onClick={() =>
+                update((d) => {
+                  const fixed = correctRecoveryRoute(d);
+                  d.modes = fixed.modes;
+                  d.measures = fixed.measures;
+                })
+              }
+            >
+              改为成功即恢复
+            </button>
+          </section>
         )}
 
         {library ? (

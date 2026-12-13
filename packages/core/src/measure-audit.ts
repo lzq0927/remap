@@ -94,3 +94,38 @@ export function correctLibraryMeasures(model: CoreModel): CoreModel {
   }
   return next;
 }
+
+/**
+ * 旧走法的恢复链：2026-12-13 之前的默认场景里，弹性恢复“成功后再走 CKPT 回滚、失败转人工”，
+ * 按那种走法弹性恢复省不下时间。用户确认的走法是成功即恢复、失败才走 CKPT 回滚。
+ * 已保存的任务不会自动改：这里只找出仍是旧走法的故障模式，由用户决定是否改。
+ */
+export function auditRecoveryRoute(model: CoreModel) {
+  return model.modes
+    .filter(
+      (mode) =>
+        mode.ladder.elastic.then === "next" &&
+        mode.ladder.elastic.onFail === "manual",
+    )
+    .map((mode) => ({ id: mode.id, name: mode.name }));
+}
+
+/** 显式修正：把旧走法的弹性恢复改成“成功即恢复、不回滚；失败走下一级”，返回一份新模型。 */
+export function correctRecoveryRoute(model: CoreModel): CoreModel {
+  const next = structuredClone(model),
+    ids = new Set(auditRecoveryRoute(model).map((mode) => mode.id));
+  for (const mode of next.modes)
+    if (ids.has(mode.id))
+      Object.assign(mode.ladder.elastic, {
+        then: "done",
+        onFail: "next",
+        rollback: false,
+      });
+  const elastic = next.measures.find((m) => m.id === "elastic-recover");
+  if (elastic?.rationale.includes("成功后再走 CKPT 回滚"))
+    elastic.rationale = elastic.rationale.replace(
+      "成功后再走 CKPT 回滚，失败转人工",
+      "成功即恢复，不回滚、不重算，失败才走 CKPT 回滚",
+    );
+  return next;
+}

@@ -1777,11 +1777,6 @@ export function buildBrief(
           : `${level === "manual" ? "兜底" : "成功率 " + percent(step.success, 0)} · ${duration(step.hours)}`;
       },
       rows: Cell[][] = [
-        [
-          "检测",
-          `检出率 ${percent(beforeMode.coverage, 0)} · ${duration(beforeMode.detectHours)}`,
-          `检出率 ${percent(afterMode.coverage, 0)} · ${duration(afterMode.detectHours)}`,
-        ],
         ...ordered.map((level): Cell[] => {
           const a = cell(beforeMode, level),
             b = cell(afterMode, level);

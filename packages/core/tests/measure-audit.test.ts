@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   applyMeasures,
   assess,
+  analyze,
   auditLibraryMeasures,
+  auditRecoveryRoute,
   correctLibraryMeasures,
+  correctRecoveryRoute,
+  defaultCoreModel,
   coreModelSchema,
   createEvaluator,
   layerOf,
@@ -129,5 +133,42 @@ describe("阶段节省与MTBF单项收益审计", () => {
         );
       }
     }
+  });
+  it("旧任务里弹性恢复“成功后再走 CKPT 回滚”的走法能被识别，并显式改成成功即恢复", () => {
+    const current = defaultCoreModel();
+    expect(auditRecoveryRoute(current)).toEqual([]);
+    // 还原成 2026-12-13 之前保存的走法：成功后再走 CKPT 回滚，失败转人工
+    const old = structuredClone(current),
+      elastic = old.measures.find((m) => m.id === "elastic-recover")!;
+    for (const mode of old.modes)
+      Object.assign(mode.ladder.elastic, { then: "next", onFail: "manual" });
+    elastic.rationale =
+      "以前没有。隔离并替换故障资源、重建通信域，成功率 0.99，耗时 60 秒；成功后再走 CKPT 回滚，失败转人工。用户说明当前参数粒度较粗。";
+    expect(auditRecoveryRoute(old)).toHaveLength(old.modes.length);
+    // 旧走法下弹性恢复省不下时间：去掉它反而更高
+    const without = (model: typeof old) => {
+      const copy = structuredClone(model);
+      copy.measures.find((m) => m.id === "elastic-recover")!.enabled = false;
+      return analyze(copy).design.system.availability;
+    };
+    const oldDesign = analyze(old).design.system.availability;
+    expect(without(old)).toBeGreaterThan(oldDesign);
+    // 修正只改走法，不动启用状态和参数；修正后与当前默认场景一致，弹性恢复去掉会掉 6 个百分点
+    const fixed = correctRecoveryRoute(old);
+    expect(auditRecoveryRoute(fixed)).toEqual([]);
+    expect(auditRecoveryRoute(old)).toHaveLength(old.modes.length);
+    expect(fixed.measures.map((m) => [m.id, m.enabled, m.effects])).toEqual(
+      old.measures.map((m) => [m.id, m.enabled, m.effects]),
+    );
+    expect(
+      fixed.measures.find((m) => m.id === "elastic-recover")!.rationale,
+    ).toContain("成功即恢复");
+    const fixedDesign = analyze(fixed).design.system.availability;
+    expect(fixedDesign).toBeCloseTo(
+      analyze(current).design.system.availability,
+      12,
+    );
+    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0611, 3);
+    expect(fixedDesign).toBeGreaterThan(oldDesign + 0.05);
   });
 });

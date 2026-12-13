@@ -24,11 +24,11 @@ const ink = "#101828",
   accent = "#1d5fd0";
 
 /** 恢复链各环节的固定配色：同一环节在所有图里用同一个颜色。 */
-type StageKey = "detect" | "late" | RecoveryLevel;
-const stageOrder: StageKey[] = ["detect", "late", ...recoveryLevels];
+/** find：发现故障前的等待（检出与漏检后发现合在一起），不算恢复链上的一级。 */
+type StageKey = "find" | RecoveryLevel;
+const stageOrder: StageKey[] = ["find", ...recoveryLevels];
 const stageColors: Record<StageKey, string> = {
-  detect: "#98a2b3",
-  late: "#e87ba4",
+  find: "#98a2b3",
   replay: "#1baf7a",
   process: "#2a78d6",
   elastic: "#eda100",
@@ -36,8 +36,7 @@ const stageColors: Record<StageKey, string> = {
   manual: "#008300",
 };
 const stageNames: Record<StageKey, string> = {
-  detect: "检测",
-  late: "漏检后发现",
+  find: "发现故障",
   ...recoveryLevelNames,
 };
 const share = (value: number) =>
@@ -281,7 +280,7 @@ export function LadderEditor({
   );
 }
 
-/** 恢复链示意图：故障发生 → 检测 → 各恢复级别及其走向。 */
+/** 恢复链示意图：故障发生 → 各恢复级别及其走向；发现故障的等待只在右上角注明。 */
 function ChainFigure({
   mode,
   label,
@@ -296,9 +295,10 @@ function ChainFigure({
     boxH = 66,
     gap = 78,
     top = 64,
-    startX = 372,
+    startX = 196,
     x = (index: number) => startX + index * (boxW + gap),
     width = Math.max(1180, x(outcomes.length) - gap + 4),
+    found = findLoss(mode),
     rail = top + boxH + 48,
     height = rail + 30,
     indexOf = (level: RecoveryLevel | null) =>
@@ -337,6 +337,7 @@ function ChainFigure({
         {label}
       </text>
       <text x={width} y={14} fontSize={11.5} fill={muted} textAnchor="end">
+        {found > 0 ? `发现故障平均 ${duration(found)} · ` : ""}
         回滚重算 {duration(mode.reworkHours) || "0"}
         （在需要回滚的级别恢复后计入）
       </text>
@@ -356,38 +357,8 @@ function ChainFigure({
       <text x={12} y={top + 44} fontSize={12} fill={muted}>
         {frequency(perWeek)}
       </text>
-      <Arrow d={`M132 ${top + boxH / 2}H164`} />
-      {/* 检测 */}
-      <rect
-        x={166}
-        y={top}
-        width={176}
-        height={boxH}
-        rx={8}
-        fill="#fff"
-        stroke="#cdd3dc"
-      />
-      <rect
-        x={166}
-        y={top}
-        width={176}
-        height={4}
-        rx={2}
-        fill={stageColors.detect}
-      />
-      <text x={178} y={top + 22} fontSize={12.5} fontWeight={650} fill={ink}>
-        检测
-      </text>
-      <text x={178} y={top + 39} fontSize={11.5} fill={muted}>
-        检出 {percent(mode.coverage, 1)} ·{" "}
-        {duration(mode.detectHours) || "即时"}
-      </text>
-      <text x={178} y={top + 55} fontSize={11.5} fill={muted}>
-        漏检 {percent(1 - mode.coverage, 1)} · {duration(mode.lateDetectHours)}
-        后发现
-      </text>
       {outcomes.length > 0 && (
-        <Arrow d={`M342 ${top + boxH / 2}H${startX - 2}`} />
+        <Arrow d={`M132 ${top + boxH / 2}H${startX - 2}`} />
       )}
       {/* 任务恢复 */}
       {outcomes.length > 0 && (
@@ -617,12 +588,23 @@ function TimeBar({
   );
 }
 
-/** 期望耗时的构成：检测与各恢复级别的“概率 × 时间”，回滚重算并入恢复的那一级。 */
+/** 发现故障前的平均等待：检出的很快，漏检的要等兜底手段发现。 */
+const findLoss = (mode: FaultMode) => {
+  const stages = stageLoss(mode);
+  return stages.detect + stages.late;
+};
+/** 期望耗时的构成：发现故障的等待与各恢复级别的“概率 × 时间”，回滚重算并入恢复的那一级。 */
 const expectedSegments = (mode: FaultMode): Segment[] => {
   const stages = stageLoss(mode);
   return [
-    { key: "detect" as const, hours: stages.detect },
-    { key: "late" as const, hours: stages.late },
+    {
+      key: "find" as const,
+      hours: stages.detect + stages.late,
+      note:
+        stages.late > 0
+          ? `检出 ${percent(mode.coverage, 1)} · ${duration(mode.detectHours) || "即时"}；漏检 ${percent(1 - mode.coverage, 1)} · ${duration(mode.lateDetectHours)}后发现`
+          : undefined,
+    },
     ...recoveryLevels.map((level) => ({
       key: level,
       hours: stages.levels[level] + stages.levelRework[level],
@@ -633,48 +615,29 @@ const expectedSegments = (mode: FaultMode): Segment[] => {
     })),
   ];
 };
-/** 把路径整理成横条：回滚重算并入恢复的那一级；检测差别很小时把检出与漏检合并。 */
+/** 把路径整理成横条：只画恢复链上的经过，回滚重算并入恢复的那一级；发现故障的等待不在链上，另行说明。 */
 function pathRows(mode: FaultMode) {
-  const paths = eventPaths(mode).filter((p) => p.probability > 0),
-    total = lossPerEvent(mode),
-    lateShare =
-      total > 0
-        ? (mode.impact * (1 - mode.coverage) * mode.lateDetectHours) / total
-        : 0,
-    merge = lateShare < 0.05;
-  const rows = new Map<
-    string,
-    { probability: number; wait: number; path: RecoveryPath; missed: boolean }
-  >();
+  const paths = eventPaths(mode).filter((p) => p.probability > 0);
+  const rows = new Map<string, { probability: number; path: RecoveryPath }>();
   for (const path of paths) {
-    const key =
-        (merge || path.detected ? "" : "late|") +
-        path.segments
-          .slice(1)
-          .map((s) => s.stage + (s.ok ? "" : "!"))
-          .join(">"),
+    const key = path.segments
+        .slice(1)
+        .map((s) => s.stage + (s.ok ? "" : "!"))
+        .join(">"),
       row = rows.get(key);
-    if (row) {
-      row.wait += path.probability * path.segments[0].hours;
-      row.probability += path.probability;
-    } else
-      rows.set(key, {
-        probability: path.probability,
-        wait: path.probability * path.segments[0].hours,
-        path,
-        missed: !merge && !path.detected,
-      });
+    if (row) row.probability += path.probability;
+    else rows.set(key, { probability: path.probability, path });
   }
   return [...rows.values()]
-    .map(({ probability, wait, path, missed }) => {
-      const segments: Segment[] = [
-        { key: missed ? "late" : "detect", hours: wait / probability },
-      ];
+    .map(({ probability, path }) => {
+      const segments: Segment[] = [];
       for (const s of path.segments.slice(1))
         if (s.stage === "rework") {
           const last = segments[segments.length - 1];
-          last.hours += s.hours;
-          last.note = `其中回滚重算 ${duration(s.hours)}`;
+          if (last) {
+            last.hours += s.hours;
+            last.note = `其中回滚重算 ${duration(s.hours)}`;
+          }
         } else
           segments.push({
             key: s.stage as RecoveryLevel,
@@ -692,9 +655,7 @@ function pathRows(mode: FaultMode) {
         probability,
         segments,
         hours: segments.reduce((sum, s) => sum + s.hours, 0),
-        name:
-          (missed ? "漏检 → " : "") +
-          (steps.length ? steps.join(" → ") : "无需恢复"),
+        name: steps.length ? steps.join(" → ") : "无需恢复",
       };
     })
     .sort((a, b) => b.probability - a.probability);
@@ -735,6 +696,7 @@ function StageTimes({
     );
   const shown = changed && view === "after" ? after : before,
     rows = pathRows(shown),
+    found = findLoss(shown),
     visible = rows.slice(0, 8),
     rest = rows.slice(8),
     longestPath = Math.max(...visible.map((r) => r.hours), 1e-12);
@@ -817,8 +779,10 @@ function StageTimes({
         ))}
       </div>
       <p className="rw-hint">
-        每一行是一种可能的经过，条的长度是这条路径实际花的时间（同一时间尺度），左边是走到它的概率；浅色段是失败白费的时间。各行“概率
-        × 时间”相加就是上面的单次等效损失。
+        每一行是恢复链上一种可能的经过，条的长度是这条路径实际花的时间（同一时间尺度），左边是走到它的概率；浅色段是失败白费的时间。各行“概率
+        × 时间”相加
+        {found > 0 ? `，再加上发现故障的平均等待 ${duration(found)}，` : ""}
+        就是上面的单次等效损失。
         {rest.length > 0 &&
           `另有 ${rest.length} 条更少见的路径未列出，合计 ${share(rest.reduce((sum, r) => sum + r.probability, 0))}。`}
       </p>
@@ -890,36 +854,22 @@ export default function RecoveryChain({
       </>
     );
   };
+  // 检测不算恢复链上的一级：检出的很快，漏检的等兜底手段发现，合成一行计入
+  const findText = (mode: FaultMode): ReactNode =>
+    mode.coverage >= 1 ? (
+      <>{duration(mode.detectHours) || "0"}</>
+    ) : (
+      <>
+        检出 {percent(mode.coverage, 1)} × {duration(mode.detectHours) || "0"} +
+        漏检 {percent(1 - mode.coverage, 1)} × {duration(mode.lateDetectHours)}
+      </>
+    );
   const reworkShare = (mode: FaultMode, outcomes: typeof beforeLadder) =>
     outcomes.reduce(
       (sum, o) => sum + (mode.ladder[o.level].rollback ? o.resolved : 0),
       0,
     );
   const rows: [string, ReactNode, number, ReactNode, number, ReactNode][] = [
-    [
-      "检测 · 检出",
-      <>
-        {percent(before.coverage, 1)} × {duration(before.detectHours) || "0"}
-      </>,
-      beforeStages.detect,
-      <>
-        {percent(after.coverage, 1)} × {duration(after.detectHours) || "0"}
-      </>,
-      afterStages.detect,
-      null,
-    ],
-    [
-      "检测 · 漏检后发现",
-      <>
-        {percent(1 - before.coverage, 1)} × {duration(before.lateDetectHours)}
-      </>,
-      beforeStages.late,
-      <>
-        {percent(1 - after.coverage, 1)} × {duration(after.lateDetectHours)}
-      </>,
-      afterStages.late,
-      null,
-    ],
     ...recoveryLevels
       .filter(
         (level) =>
@@ -981,6 +931,14 @@ export default function RecoveryChain({
       afterStages.rework,
       null,
     ],
+    [
+      "发现故障的等待",
+      findText(before),
+      beforeStages.detect + beforeStages.late,
+      findText(after),
+      afterStages.detect + afterStages.late,
+      null,
+    ],
   ];
 
   return (
@@ -1004,10 +962,10 @@ export default function RecoveryChain({
         </label>
       </div>
       <p className="rw-hint">
-        故障发生后先被检出，或漏检后被兜底手段发现；然后沿恢复链从小到大走：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，不回滚、不重算，失败才走
+        故障发生后沿恢复链从小到大走：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，不回滚、不重算，失败才走
         CKPT 回滚；CKPT 回滚失败转人工。弹性恢复还不具备时成功率为
         0，进程重调度失败的故障直接走 CKPT 回滚。每一环的“概率 ×
-        时间”相加就是单次等效损失，再乘故障频次和运行时间占比得到每周损失。
+        时间”相加，再加上发现故障的等待（不算链上的一级，列在表的最后一行），就是单次等效损失，再乘故障频次和运行时间占比得到每周损失。
       </p>
       <div className="rw-chain-figures">
         <ChainFigure
