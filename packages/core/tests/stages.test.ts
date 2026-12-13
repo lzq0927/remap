@@ -119,7 +119,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
     // 设计后：弹性恢复 60 秒、99% 成功且成功即恢复，后面要花的时间只有约 63 秒；
     // 进程重调度成功一次要 240 秒，比直接交给弹性恢复还慢，成功率做到 100% 也不划算
     expect(level(design, "process").value).toBeLessThan(0);
-    expect(level(design, "process").value).toBeCloseTo(-0.0051, 3);
+    expect(level(design, "process").value).toBeCloseTo(-0.0071, 3);
     expect(level(design, "process").breakevenSuccess).toBeNull();
     expect(level(design, "process").breakevenTimeFactor).toBeCloseTo(0.264, 2);
     expect(level(design, "process").structural).toBe(false);
@@ -128,7 +128,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
       breakevenSuccess: 0,
       structural: false,
     });
-    expect(level(design, "elastic").value).toBeCloseTo(0.0223, 3);
+    expect(level(design, "elastic").value).toBeCloseTo(0.0306, 3);
     expect(level(design, "elastic").value).toBeGreaterThan(
       level(design, "restart").value,
     );

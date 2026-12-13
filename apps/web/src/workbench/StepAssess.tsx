@@ -308,8 +308,18 @@ export default function StepAssess() {
     potential = useMemo(() => layerPotential(model), [model]);
   const system = baseline.system,
     ranked = [...baseline.modules].sort((a, b) => b.lossHours - a.lossHours),
-    byFit = [...baseline.modules].sort((a, b) => b.fitPerCard - a.fitPerCard),
-    totalFit = baseline.modules.reduce((sum, m) => sum + m.fitPerCard, 0),
+    byRate = [...baseline.modules].sort(
+      (a, b) => b.ratePerWeek - a.ratePerWeek,
+    ),
+    totalRate = baseline.modules.reduce((sum, m) => sum + m.ratePerWeek, 0),
+    // 按故障类型的占比：中断、静默、亚健康
+    kindShare = (kind: FaultMode["kind"]) =>
+      totalRate > 0
+        ? baseline.modules
+            .flatMap((m) => m.modes)
+            .filter((m) => m.kind === kind)
+            .reduce((sum, m) => sum + m.ratePerWeek, 0) / totalRate
+        : 0,
     scaleMax = Math.max(
       ...baseline.modules.map((m) => m.lossHoursPerWeek),
       ...allocation.modules.map((m) => m.lossHoursPerWeek),
@@ -330,33 +340,26 @@ export default function StepAssess() {
 
   return (
     <div className="rw-stack">
-      <section className="rw-stats" aria-label="系统现状">
+      <section className="rw-stats is-four" aria-label="系统现状">
         {[
           [
             "故障频次",
             frequency(system.ratePerWeek),
             system.slowRatePerWeek > 0
-              ? `每连续运行一周打断任务的故障；系统 MTBF ${duration(system.mtbfHours)}。另有亚健康 ${frequency(system.slowRatePerWeek)}，不打断任务`
-              : `每连续运行一周；系统 MTBF ${duration(system.mtbfHours)}`,
+              ? `打断任务的故障，MTBF ${duration(system.mtbfHours)}；另有亚健康 ${frequency(system.slowRatePerWeek)}`
+              : `MTBF ${duration(system.mtbfHours)}`,
           ],
           [
             "单次等效损失",
             duration(system.mttrHours),
             system.slowRatePerWeek > 0
-              ? "全部故障损失摊到每次中断上（等效 MTTR），亚健康降速的损失也在里面"
-              : "平均每次故障损失的时间（等效 MTTR）",
+              ? "等效 MTTR：全部故障损失摊到每次中断上，含亚健康降速折算的损失"
+              : "等效 MTTR：平均每次故障损失的时间",
           ],
           [
             "每周损失",
             hours(system.lossHoursPerWeek),
             `允许 ${hours(allocation.lossHours * (168 / model.scenario.hours))}`,
-          ],
-          [
-            "每卡故障率",
-            fit(system.fitPerCard) + " FIT",
-            system.slowRatePerWeek > 0
-              ? "打断任务的故障模式折算到每张卡后相加，不含亚健康"
-              : "各故障模式折算到每张卡后相加",
           ],
           [
             "现状可用度",
@@ -376,7 +379,7 @@ export default function StepAssess() {
         views={["baseline"]}
         compare
         title="系统架构图"
-        hint="按超节点的硬件拓扑绘制。每处硬件旁标三行：可用度、每周损失、故障频次，每行都是“现状 → 改进后”（改进后指第 3 步方案生效后）；圆点表示改进后是否在分配的预算之内。底色按现状的每周损失着色，浅蓝表示损失少，越多越红。悬停可看每卡 FIT、目标与损失预算等明细，点击硬件可查看并修改它的故障模式和恢复链。"
+        hint="每处硬件旁标三行：可用度、每周损失、故障频次，都是“现状 → 改进后”（改进后指第 3 步方案生效后）。底色按现状的每周损失着色，越红损失越多。点击硬件可修改它的故障模式和恢复链。"
         onSelect={setSelected}
         actions={
           <button
@@ -395,19 +398,19 @@ export default function StepAssess() {
 
       <div className="rw-grid is-half">
         <RankBars
-          title="失效率排名：谁坏得最多"
-          hint="每卡 FIT（含亚健康）及其占全部故障率的比例。排在前面的是降低故障频次（组件级高可用）的重点对象。"
-          rows={byFit.slice(0, 6).map((m) => ({
+          title="故障构成：谁坏得最多"
+          hint={`各模块的故障频次及其占全部故障（含亚健康）的比例。按类型分：中断 ${percent(kindShare("hard"), 1)}、静默 ${percent(kindShare("sdc"), 1)}、亚健康 ${percent(kindShare("slow"), 1)}。`}
+          rows={byRate.slice(0, 6).map((m) => ({
             id: m.id,
             name: m.name,
-            value: m.fitPerCard,
-            text: fit(m.fitPerCard) + " FIT",
-            share: totalFit > 0 ? m.fitPerCard / totalFit : 0,
+            value: m.ratePerWeek,
+            text: frequency(m.ratePerWeek),
+            share: totalRate > 0 ? m.ratePerWeek / totalRate : 0,
           }))}
         />
         <RankBars
           title="损失排名：时间丢在哪里"
-          hint="每周损失小时及其占全部故障损失的比例。失效率不高却排在前面的模块，问题出在单次损失上。"
+          hint="每周损失小时及其占全部故障损失的比例。故障不多却排在前面的模块（如 AICore 静默故障），问题出在单次损失上。"
           rows={ranked.slice(0, 6).map((m) => ({
             id: m.id,
             name: m.name,
@@ -420,196 +423,206 @@ export default function StepAssess() {
 
       <RecoveryChain />
 
-      <section className="rw-card" aria-label="硬件损失差距排序">
-        <div className="rw-card-head">
-          <h2>各模块的目标与差距</h2>
-          <span className="rw-muted">按超出预算的每周小时从大到小排列</span>
-        </div>
-        <div className="rw-table-wrap">
-          <table className="rw-table">
-            <thead>
-              <tr>
-                <th rowSpan={2}>模块</th>
-                <th colSpan={2} className="is-group">
-                  可用度
-                </th>
-                <th colSpan={2} className="is-group">
-                  故障频次（MTBF 角度）
-                </th>
-                <th colSpan={2} className="is-group">
-                  单次等效损失（MTTR 角度）
-                </th>
-                <th rowSpan={2}>每周损失与预算</th>
-                <th rowSpan={2}>差距</th>
-                <th rowSpan={2}>优先方向</th>
-              </tr>
-              <tr>
-                <th className="is-num">现状</th>
-                <th className="is-num">目标</th>
-                <th className="is-num">现状</th>
-                <th className="is-num">允许</th>
-                <th className="is-num">现状</th>
-                <th className="is-num">允许</th>
-              </tr>
-            </thead>
-            <tbody>
-              {byGap.map((module) => {
-                const gap = gapOf(module.id),
-                  modeIds = new Set(module.modes.map((m) => m.id)),
-                  related = model.measures.filter((m) =>
-                    m.modeIds.some((id) => modeIds.has(id)),
-                  ),
-                  over = Math.max(
-                    0,
-                    module.lossHoursPerWeek -
-                      budgetOf(module.id).lossHoursPerWeek,
-                  ),
-                  budget = budgetOf(module.id),
-                  tone = gapTone(gap),
-                  reach = potential.get(module.id);
-                return (
-                  <tr key={module.id} data-gap-module={module.id}>
-                    <td>
-                      <button
-                        className="rw-link"
-                        onClick={() => setSelected(module.id)}
-                      >
-                        {module.name}
-                      </button>
-                    </td>
-                    <td className="is-num is-strong">
-                      {percent(module.availability)}
-                    </td>
-                    <td className="is-num">{percent(budget.availability)}</td>
-                    <td className="is-num is-strong">
-                      {frequency(module.ratePerWeek)}
-                    </td>
-                    <td className="is-num">
-                      {budget.maxRatePerWeek === null
-                        ? "—"
-                        : frequency(budget.maxRatePerWeek)}
-                    </td>
-                    <td className="is-num is-strong">
-                      {duration(module.mttrHours)}
-                    </td>
-                    <td className="is-num">
-                      {budget.maxMttrHours === null
-                        ? "—"
-                        : duration(budget.maxMttrHours)}
-                    </td>
-                    <td>
-                      <span
-                        className="rw-lossbar"
-                        tabIndex={0}
-                        {...tooltip.bind(
-                          <>
-                            <strong>{hours(module.lossHoursPerWeek)}</strong>
-                            <span>{module.name} 每周损失</span>
-                            <strong>{hours(budget.lossHoursPerWeek)}</strong>
-                            <span>每周损失预算</span>
-                            <strong>{percent(module.share, 1)}</strong>
-                            <span>占全部故障损失</span>
-                          </>,
-                        )}
-                      >
-                        <span className="rw-lossbar-track">
-                          <span
-                            className="rw-lossbar-fill"
-                            style={{
-                              width:
-                                (module.lossHoursPerWeek / scaleMax) * 100 +
-                                "%",
-                            }}
-                          />
-                          <i
-                            style={{
-                              left:
-                                (budget.lossHoursPerWeek / scaleMax) * 100 +
-                                "%",
-                            }}
-                          />
-                        </span>
-                        <em>
-                          {hours(module.lossHoursPerWeek)}
-                          <small> / {hours(budget.lossHoursPerWeek)}</small>
-                        </em>
-                      </span>
-                    </td>
-                    <td>
-                      <span className="rw-direction-cell">
-                        <Status tone={tone}>{usageText(gap)}</Status>
-                        {over > 0 && <small>超出 {hours(over)} / 周</small>}
-                      </span>
-                    </td>
-                    <td>
-                      {gap.suggestion === "none" || !reach ? (
-                        <span className="rw-muted">—</span>
-                      ) : (
-                        <span className="rw-direction-cell">
-                          {reach.system >= reach.component ? (
-                            <span className="rw-direction is-mttr">
-                              <Timer size={14} aria-hidden />
-                              缩短单次损失
-                            </span>
-                          ) : (
-                            <span className="rw-direction is-mtbf">
-                              <TrendingUp size={14} aria-hidden />
-                              降低频次
-                            </span>
+      <Fold
+        title={`各模块的目标与差距：${baselineGaps.filter((g) => g.usage > 1).length} / ${baselineGaps.length} 个模块超预算`}
+      >
+        <section className="rw-card" aria-label="硬件损失差距排序">
+          <div className="rw-card-head">
+            <h2>各模块的目标与差距</h2>
+            <span className="rw-muted">按超出预算的每周小时从大到小排列</span>
+          </div>
+          <div className="rw-table-wrap">
+            <table className="rw-table">
+              <thead>
+                <tr>
+                  <th rowSpan={2}>模块</th>
+                  <th colSpan={2} className="is-group">
+                    可用度
+                  </th>
+                  <th colSpan={2} className="is-group">
+                    故障频次（MTBF 角度）
+                  </th>
+                  <th colSpan={2} className="is-group">
+                    单次等效损失（MTTR 角度）
+                  </th>
+                  <th rowSpan={2}>每周损失与预算</th>
+                  <th rowSpan={2}>差距</th>
+                  <th rowSpan={2}>优先方向</th>
+                </tr>
+                <tr>
+                  <th className="is-num">现状</th>
+                  <th className="is-num">目标</th>
+                  <th className="is-num">现状</th>
+                  <th className="is-num">允许</th>
+                  <th className="is-num">现状</th>
+                  <th className="is-num">允许</th>
+                </tr>
+              </thead>
+              <tbody>
+                {byGap.map((module) => {
+                  const gap = gapOf(module.id),
+                    modeIds = new Set(module.modes.map((m) => m.id)),
+                    related = model.measures.filter((m) =>
+                      m.modeIds.some((id) => modeIds.has(id)),
+                    ),
+                    over = Math.max(
+                      0,
+                      module.lossHoursPerWeek -
+                        budgetOf(module.id).lossHoursPerWeek,
+                    ),
+                    budget = budgetOf(module.id),
+                    tone = gapTone(gap),
+                    reach = potential.get(module.id);
+                  return (
+                    <tr key={module.id} data-gap-module={module.id}>
+                      <td>
+                        <button
+                          className="rw-link"
+                          onClick={() => setSelected(module.id)}
+                        >
+                          {module.name}
+                        </button>
+                      </td>
+                      <td className="is-num is-strong">
+                        {percent(module.availability)}
+                      </td>
+                      <td className="is-num">{percent(budget.availability)}</td>
+                      <td className="is-num is-strong">
+                        {frequency(module.ratePerWeek)}
+                      </td>
+                      <td className="is-num">
+                        {budget.maxRatePerWeek === null
+                          ? "—"
+                          : frequency(budget.maxRatePerWeek)}
+                      </td>
+                      <td className="is-num is-strong">
+                        {duration(module.mttrHours)}
+                      </td>
+                      <td className="is-num">
+                        {budget.maxMttrHours === null
+                          ? "—"
+                          : duration(budget.maxMttrHours)}
+                      </td>
+                      <td>
+                        <span
+                          className="rw-lossbar"
+                          tabIndex={0}
+                          {...tooltip.bind(
+                            <>
+                              <strong>{hours(module.lossHoursPerWeek)}</strong>
+                              <span>{module.name} 每周损失</span>
+                              <strong>{hours(budget.lossHoursPerWeek)}</strong>
+                              <span>每周损失预算</span>
+                              <strong>{percent(module.share, 1)}</strong>
+                              <span>占全部故障损失</span>
+                            </>,
                           )}
-                          <small title={related.map((m) => m.name).join("；")}>
-                            措施库 {related.length} 项可降：单次损失{" "}
-                            {percent(reach.system, 0)} · 频次{" "}
-                            {percent(reach.component, 0)}
-                          </small>
+                        >
+                          <span className="rw-lossbar-track">
+                            <span
+                              className="rw-lossbar-fill"
+                              style={{
+                                width:
+                                  (module.lossHoursPerWeek / scaleMax) * 100 +
+                                  "%",
+                              }}
+                            />
+                            <i
+                              style={{
+                                left:
+                                  (budget.lossHoursPerWeek / scaleMax) * 100 +
+                                  "%",
+                              }}
+                            />
+                          </span>
+                          <em>
+                            {hours(module.lossHoursPerWeek)}
+                            <small> / {hours(budget.lossHoursPerWeek)}</small>
+                          </em>
                         </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-              <tr className="rw-row-muted">
-                <td>
-                  {system.reserve > 0 ? "备卡冗余与公共开销" : "公共开销"}
-                </td>
-                <td colSpan={6} className="rw-muted">
-                  与故障无关的固定损耗，占运行时间的 {percent(system.overhead)}
-                  {system.reserve > 0 &&
-                    `：为降级调度预留的冗余算力 ${percent(system.reserve)}，其余是保存检查点、在线检测等公共开销`}
-                </td>
-                <td>
-                  <span className="rw-lossbar">
-                    <span className="rw-lossbar-track" />
-                    <em>
-                      {hours(
-                        system.overheadLossHours * (168 / model.scenario.hours),
-                      )}
-                      <small>
-                        {" "}
-                        /{" "}
+                      </td>
+                      <td>
+                        <span className="rw-direction-cell">
+                          <Status tone={tone}>{usageText(gap)}</Status>
+                          {over > 0 && <small>超出 {hours(over)} / 周</small>}
+                        </span>
+                      </td>
+                      <td>
+                        {gap.suggestion === "none" || !reach ? (
+                          <span className="rw-muted">—</span>
+                        ) : (
+                          <span className="rw-direction-cell">
+                            {reach.system >= reach.component ? (
+                              <span className="rw-direction is-mttr">
+                                <Timer size={14} aria-hidden />
+                                缩短单次损失
+                              </span>
+                            ) : (
+                              <span className="rw-direction is-mtbf">
+                                <TrendingUp size={14} aria-hidden />
+                                降低频次
+                              </span>
+                            )}
+                            <small
+                              title={related.map((m) => m.name).join("；")}
+                            >
+                              措施库 {related.length} 项可降：单次损失{" "}
+                              {percent(reach.system, 0)} · 频次{" "}
+                              {percent(reach.component, 0)}
+                            </small>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                <tr className="rw-row-muted">
+                  <td>
+                    {system.reserve > 0 ? "备卡冗余与公共开销" : "公共开销"}
+                  </td>
+                  <td colSpan={6} className="rw-muted">
+                    与故障无关的固定损耗，占运行时间的{" "}
+                    {percent(system.overhead)}
+                    {system.reserve > 0 &&
+                      `：为降级调度预留的冗余算力 ${percent(system.reserve)}，其余是保存检查点、在线检测等公共开销`}
+                  </td>
+                  <td>
+                    <span className="rw-lossbar">
+                      <span className="rw-lossbar-track" />
+                      <em>
                         {hours(
-                          allocation.overheadLossHours *
+                          system.overheadLossHours *
                             (168 / model.scenario.hours),
                         )}
-                      </small>
-                    </em>
-                  </span>
-                </td>
-                <td colSpan={2} />
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p className="rw-hint">
-          故障频次是每连续运行一周（168 小时）发生的次数，等于 168 ÷
-          MTBF，只由器件失效率和数量决定。每周损失 = 故障频次 × 单次等效损失 ×
-          运行时间占比（停机时不产生新故障，现状运行时间占{" "}
-          {percent(system.runShare, 0)}
-          ）。“允许”的两列是分别只走一条路时的要求：单次损失不变时频次要降到多少，或频次不变时单次损失要缩到多少。“差距”一列同时给出超预算的倍数和超出的小时数，表按后者排序。“优先方向”看措施库里哪一边能补得更多：把全部系统级措施用上，这个模块的损失能降多少（缩短单次损失）；把全部组件级措施用上能降多少（降低频次）。竖线是损失预算。
-        </p>
-      </section>
+                        <small>
+                          {" "}
+                          /{" "}
+                          {hours(
+                            allocation.overheadLossHours *
+                              (168 / model.scenario.hours),
+                          )}
+                        </small>
+                      </em>
+                    </span>
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="rw-hint">
+            故障频次是每连续运行一周（168 小时）发生的次数，等于 168 ÷
+            MTBF，只由器件失效率和数量决定。每周损失 = 故障频次 × 单次等效损失 ×
+            运行时间占比（停机时不产生新故障，现状运行时间占{" "}
+            {percent(system.runShare, 0)}
+            ）。“允许”的两列是分别只走一条路时的要求：单次损失不变时频次要降到多少，或频次不变时单次损失要缩到多少。“差距”一列同时给出超预算的倍数和超出的小时数，表按后者排序。“优先方向”看措施库里哪一边能补得更多：把全部系统级措施用上，这个模块的损失能降多少（缩短单次损失）；把全部组件级措施用上能降多少（降低频次）。竖线是损失预算。
+          </p>
+        </section>
+      </Fold>
 
-      <ComputationTrace />
+      <Fold title="计算过程：各故障模式的频次 × 单次损失 → 可用度">
+        <ComputationTrace />
+      </Fold>
 
       <Fold title="差距从哪边补：降低频次，还是缩短单次损失">
         <LeverSection onSelect={setSelected} />

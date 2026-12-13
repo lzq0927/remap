@@ -732,8 +732,7 @@ function StageTimes({
       </div>
       <p className="rw-hint">
         每一段是这个环节的期望耗时（走到它的概率 ×
-        时间），整条的长度就是单次等效损失；回滚重算并入恢复的那一级，所以“CKPT
-        回滚”一段 ≈ 恢复时间 + 保存间隔的一半。
+        时间），整条的长度就是单次等效损失。
         {changed &&
           (sameScale
             ? "两条用同一时间尺度，可以直接比长短。"
@@ -745,47 +744,50 @@ function StageTimes({
         )}
       </p>
 
-      <div className="rw-card-head">
-        <h3>按路径看：每条路径多长、多大概率走到</h3>
-        {changed && (
-          <div className="rw-tabs" role="tablist" aria-label="路径显示">
-            {states.map((state) => (
-              <button
-                key={state.id}
-                role="tab"
-                aria-selected={view === state.id}
-                className={view === state.id ? "is-active" : ""}
-                onClick={() => setView(state.id)}
-              >
-                {state.name}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="rw-paths">
-        {visible.map((row) => (
-          <Fragment key={row.name}>
-            <b>{share(row.probability)}</b>
-            <span>{row.name}</span>
-            <TimeBar
-              segments={row.segments}
-              full={longestPath}
-              bind={tooltip.bind}
-              label={`${row.name}，概率 ${share(row.probability)}，耗时 ${duration(row.hours)}`}
-            />
-            <em>{duration(row.hours)}</em>
-          </Fragment>
-        ))}
-      </div>
-      <p className="rw-hint">
-        每一行是恢复链上一种可能的经过，条的长度是这条路径实际花的时间（同一时间尺度），左边是走到它的概率；浅色段是失败白费的时间。各行“概率
-        × 时间”相加
-        {found > 0 ? `，再加上发现故障的平均等待 ${duration(found)}，` : ""}
-        就是上面的单次等效损失。
-        {rest.length > 0 &&
-          `另有 ${rest.length} 条更少见的路径未列出，合计 ${share(rest.reduce((sum, r) => sum + r.probability, 0))}。`}
-      </p>
+      <details className="rw-subfold">
+        <summary>按路径看：每条路径多长、多大概率走到</summary>
+        <div className="rw-card-head">
+          <h3>按路径看：每条路径多长、多大概率走到</h3>
+          {changed && (
+            <div className="rw-tabs" role="tablist" aria-label="路径显示">
+              {states.map((state) => (
+                <button
+                  key={state.id}
+                  role="tab"
+                  aria-selected={view === state.id}
+                  className={view === state.id ? "is-active" : ""}
+                  onClick={() => setView(state.id)}
+                >
+                  {state.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="rw-paths">
+          {visible.map((row) => (
+            <Fragment key={row.name}>
+              <b>{share(row.probability)}</b>
+              <span>{row.name}</span>
+              <TimeBar
+                segments={row.segments}
+                full={longestPath}
+                bind={tooltip.bind}
+                label={`${row.name}，概率 ${share(row.probability)}，耗时 ${duration(row.hours)}`}
+              />
+              <em>{duration(row.hours)}</em>
+            </Fragment>
+          ))}
+        </div>
+        <p className="rw-hint">
+          每一行是恢复链上一种可能的经过，条的长度是这条路径实际花的时间（同一时间尺度），左边是走到它的概率；浅色段是失败白费的时间。各行“概率
+          × 时间”相加
+          {found > 0 ? `，再加上发现故障的平均等待 ${duration(found)}，` : ""}
+          就是上面的单次等效损失。
+          {rest.length > 0 &&
+            `另有 ${rest.length} 条更少见的路径未列出，合计 ${share(rest.reduce((sum, r) => sum + r.probability, 0))}。`}
+        </p>
+      </details>
       {tooltip.node}
     </div>
   );
@@ -962,10 +964,9 @@ export default function RecoveryChain({
         </label>
       </div>
       <p className="rw-hint">
-        故障发生后沿恢复链从小到大走：进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，不回滚、不重算，失败才走
-        CKPT 回滚；CKPT 回滚失败转人工。弹性恢复还不具备时成功率为
-        0，进程重调度失败的故障直接走 CKPT 回滚。每一环的“概率 ×
-        时间”相加，再加上发现故障的等待（不算链上的一级，列在表的最后一行），就是单次等效损失，再乘故障频次和运行时间占比得到每周损失。
+        {before.kind === "slow"
+          ? `亚健康不打断任务：先走亚健康检测（检出率 ${percent(before.coverage, 0)}，诊断 ${duration(before.detectHours)}；漏检的约 ${duration(before.lateDetectHours)} 后才发现），检出后快照 / 降载处置。处置完成之前性能下降，这段时间按性能损耗系数 ${percent(before.impact, 0)} 折算成损失。`
+          : "故障发生后沿恢复链从小到大走，前一级失败才走下一级。每一环的“概率 × 时间”相加，再加上发现故障的等待，就是单次等效损失；再乘故障频次和运行时间占比得到每周损失。"}
       </p>
       <div className="rw-chain-figures">
         <ChainFigure
@@ -982,108 +983,112 @@ export default function RecoveryChain({
         )}
       </div>
       <StageTimes before={before} after={after} changed={changed} />
-      <div className="rw-table-wrap">
-        <table className="rw-table rw-chain-table">
-          <thead>
-            <tr>
-              <th>环节</th>
-              <th>现状：概率 × 时间</th>
-              <th className="is-num">期望损失</th>
-              {compare && (
-                <>
-                  <th>设计后：概率 × 时间</th>
-                  <th className="is-num">期望损失</th>
-                </>
-              )}
-              <th>这一级值多少</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(
-              ([
-                name,
-                beforeText,
-                beforeValue,
-                afterText,
-                afterValue,
-                worth,
-              ]) => (
-                <tr key={name}>
-                  <td>{name}</td>
-                  <td className="rw-muted">{beforeText}</td>
-                  <td className="is-num">{cell(beforeValue)}</td>
-                  {compare && (
-                    <>
-                      <td className="rw-muted">{afterText}</td>
-                      <td
-                        className={
-                          "is-num" +
-                          (Math.abs(afterValue - beforeValue) > 1e-12
-                            ? " is-changed"
-                            : "")
-                        }
-                      >
-                        {cell(afterValue)}
-                      </td>
-                    </>
-                  )}
-                  <td>{worth ?? <span className="rw-muted">—</span>}</td>
-                </tr>
-              ),
-            )}
-          </tbody>
-          <tfoot>
-            {(
-              [
-                [
-                  "单次等效损失" +
-                    (before.impact < 1 || after.impact < 1
-                      ? "（已乘影响系数）"
-                      : ""),
-                  duration(beforeResult.mttrHours),
-                  duration(afterResult.mttrHours),
-                ],
-                [
-                  "× 故障频次（每连续运行一周）",
-                  frequency(beforeResult.ratePerWeek),
-                  frequency(afterResult.ratePerWeek),
-                ],
-                [
-                  "× 运行时间占比（停机时不产生新故障）",
-                  percent(analysis.baseline.system.runShare, 1),
-                  percent(analysis.design.system.runShare, 1),
-                ],
-                [
-                  "= 每周损失",
-                  hours(beforeResult.lossHoursPerWeek),
-                  hours(afterResult.lossHoursPerWeek),
-                ],
-              ] as const
-            ).map(([name, beforeValue, afterValue]) => (
-              <tr key={name}>
-                <td>{name}</td>
-                <td />
-                <td className="is-num">{beforeValue}</td>
+      <details className="rw-subfold">
+        <summary>每一环的概率 × 时间，以及这一级值多少</summary>
+        <div className="rw-table-wrap">
+          <table className="rw-table rw-chain-table">
+            <thead>
+              <tr>
+                <th>环节</th>
+                <th>现状：概率 × 时间</th>
+                <th className="is-num">期望损失</th>
                 {compare && (
                   <>
-                    <td />
-                    <td className="is-num">{afterValue}</td>
+                    <th>设计后：概率 × 时间</th>
+                    <th className="is-num">期望损失</th>
                   </>
                 )}
-                <td />
+                <th>这一级值多少</th>
               </tr>
-            ))}
-          </tfoot>
-        </table>
-      </div>
-      <p className="rw-hint">
-        “这一级值多少”按{compare ? "设计后" : "现状"}
-        的恢复链算：把这一级拿掉（成功率设为 0）后，单次等效损失会增加多少，等于
-        到达概率 × [成功率 × 成功所避免的后续时间 −
-        本级耗时]。下面一行是盈亏平衡点：耗时不变时成功率至少做到多少，或成功率不变时耗时最多多长，这一级才不亏。写“反而多花”的级别，是成功率低于平衡点；写“做到
-        100%
-        也不划算”的，是它成功后并没有避开后面的环节，需要看它是否让后面的环节更快或更可靠（在恢复阶梯里填“接力参数”）。
-      </p>
+            </thead>
+            <tbody>
+              {rows.map(
+                ([
+                  name,
+                  beforeText,
+                  beforeValue,
+                  afterText,
+                  afterValue,
+                  worth,
+                ]) => (
+                  <tr key={name}>
+                    <td>{name}</td>
+                    <td className="rw-muted">{beforeText}</td>
+                    <td className="is-num">{cell(beforeValue)}</td>
+                    {compare && (
+                      <>
+                        <td className="rw-muted">{afterText}</td>
+                        <td
+                          className={
+                            "is-num" +
+                            (Math.abs(afterValue - beforeValue) > 1e-12
+                              ? " is-changed"
+                              : "")
+                          }
+                        >
+                          {cell(afterValue)}
+                        </td>
+                      </>
+                    )}
+                    <td>{worth ?? <span className="rw-muted">—</span>}</td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+            <tfoot>
+              {(
+                [
+                  [
+                    "单次等效损失" +
+                      (before.impact < 1 || after.impact < 1
+                        ? "（已乘影响系数）"
+                        : ""),
+                    duration(beforeResult.mttrHours),
+                    duration(afterResult.mttrHours),
+                  ],
+                  [
+                    "× 故障频次（每连续运行一周）",
+                    frequency(beforeResult.ratePerWeek),
+                    frequency(afterResult.ratePerWeek),
+                  ],
+                  [
+                    "× 运行时间占比（停机时不产生新故障）",
+                    percent(analysis.baseline.system.runShare, 1),
+                    percent(analysis.design.system.runShare, 1),
+                  ],
+                  [
+                    "= 每周损失",
+                    hours(beforeResult.lossHoursPerWeek),
+                    hours(afterResult.lossHoursPerWeek),
+                  ],
+                ] as const
+              ).map(([name, beforeValue, afterValue]) => (
+                <tr key={name}>
+                  <td>{name}</td>
+                  <td />
+                  <td className="is-num">{beforeValue}</td>
+                  {compare && (
+                    <>
+                      <td />
+                      <td className="is-num">{afterValue}</td>
+                    </>
+                  )}
+                  <td />
+                </tr>
+              ))}
+            </tfoot>
+          </table>
+        </div>
+        <p className="rw-hint">
+          “这一级值多少”按{compare ? "设计后" : "现状"}
+          的恢复链算：把这一级拿掉（成功率设为
+          0）后，单次等效损失会增加多少，等于 到达概率 × [成功率 ×
+          成功所避免的后续时间 −
+          本级耗时]。下面一行是盈亏平衡点：耗时不变时成功率至少做到多少，或成功率不变时耗时最多多长，这一级才不亏。写“反而多花”的级别，是成功率低于平衡点；写“做到
+          100%
+          也不划算”的，是它成功后并没有避开后面的环节，需要看它是否让后面的环节更快或更可靠（在恢复阶梯里填“接力参数”）。
+        </p>
+      </details>
     </section>
   );
 }

@@ -393,7 +393,11 @@ export default function StepDesign() {
                     添加措施
                   </button>
                 </div>
-                <p className="rw-hint">{info.hint}</p>
+                <p className="rw-hint">
+                  {info.hint}
+                  {layer === measureLayers[0] &&
+                    "卡片里的“改进前”就是第 2 步的现状参数，在这里改会同步到现状评估；“改进后”是这项措施要做到的值。"}
+                </p>
                 {info.categories.map((category) => {
                   const group = items.filter((m) => m.category === category),
                     on = group.filter((m) => m.enabled),
@@ -1017,14 +1021,11 @@ function PathSection() {
         </p>
       )}
       <p className="rw-lead">
-        这里排的就是上面已启用的 {count} 项措施。从现状 {percent(path.base)}{" "}
-        出发，
         {staged
-          ? "每一段内每一步加入“在已选措施基础上提升最大”的一项。"
-          : "每一步加入“在已选措施基础上提升最大”的一项。"}
-        {staged ? "这个顺序下提升最大的" : "前"} {top.length}{" "}
-        {staged ? "步" : "项"}（{top.map((s) => s.name).join("、")}）合计{" "}
-        <b>{points(topGain)}</b>
+          ? "每一段内按“在已选措施基础上提升最大”的顺序逐项加入。"
+          : `从现状 ${percent(path.base)} 出发，每一步加入“在已选措施基础上提升最大”的一项。`}
+        {staged ? "提升最大的" : "前"} {top.length} {staged ? "步" : "项"}（
+        {top.map((s) => s.name).join("、")}）合计 <b>{points(topGain)}</b>
         ，占这组措施全部提升的 {percent(topGain / Math.max(total, 1e-9), 0)}
         {staged ? "。" : "——这几项是必须做的。"}
         {reached === null ? (
@@ -1232,33 +1233,36 @@ function PathSection() {
           ；它们各自值多少见页面最后折叠的“各措施值多少”。
         </p>
       )}
-      <div className="rw-explain is-inline rw-path-explain">
-        <p>
-          <strong>为什么和右上“各措施的贡献”对不上。</strong>
-          两边回答的问题不同。这里是<b>按最优顺序逐项加入的增量</b>
-          ：前面的措施已经做了，再加这一项还值多少；右上是把已启用措施的总提升按
-          Shapley 值<b>分摊</b>
-          ，等于对所有先后顺序取平均。措施之间有重叠时，同一项排在前面值得多、排在后面值得少。
-          {example && (
-            <>
-              {" "}
-              例如“{example.name}”：单独做 <b>{points(example.standalone)}</b>
-              ；排在“{example.partner!.name}”之后只剩{" "}
-              <b>{points(example.gain)}</b>
-              {shares.get(example.id)?.enabled && (
-                <>
-                  ；右上的分摊值{" "}
-                  <b>{points(shares.get(example.id)!.shapley)}</b> 介于两者之间
-                </>
-              )}
-              。
-            </>
-          )}
-        </p>
-        <p>
-          排优先级看这里的顺序和增量；讲“这组措施里每一项功劳多大”看分摊值。还没达标时差的部分怎么补，见页面顶部的建议。
-        </p>
-      </div>
+      <details className="rw-subfold">
+        <summary>为什么这里的增量和右上“各措施的贡献”对不上</summary>
+        <div className="rw-explain is-inline rw-path-explain">
+          <p>
+            两边回答的问题不同。这里是<b>按最优顺序逐项加入的增量</b>
+            ：前面的措施已经做了，再加这一项还值多少；右上是把已启用措施的总提升按
+            Shapley 值<b>分摊</b>
+            ，等于对所有先后顺序取平均。措施之间有重叠时，同一项排在前面值得多、排在后面值得少。
+            {example && (
+              <>
+                {" "}
+                例如“{example.name}”：单独做 <b>{points(example.standalone)}</b>
+                ；排在“{example.partner!.name}”之后只剩{" "}
+                <b>{points(example.gain)}</b>
+                {shares.get(example.id)?.enabled && (
+                  <>
+                    ；右上的分摊值{" "}
+                    <b>{points(shares.get(example.id)!.shapley)}</b>{" "}
+                    介于两者之间
+                  </>
+                )}
+                。
+              </>
+            )}
+          </p>
+          <p>
+            排优先级看这里的顺序和增量；讲“这组措施里每一项功劳多大”看分摊值。还没达标时差的部分怎么补，见页面顶部的建议。
+          </p>
+        </div>
+      </details>
       {tooltip.node}
     </section>
   );
@@ -2535,10 +2539,6 @@ function MeasureCard({
               </div>
             );
           })}
-          <p className="rw-effect-hint">
-            “改进前”就是第 2
-            步的现状参数，在这里改会同步到现状评估；“改进后”是这项措施要做到的值。
-          </p>
         </div>
       )}
       {open && (
@@ -3042,10 +3042,8 @@ function OrderNote() {
   return (
     <p className="rw-hint">
       每项下面的两个数是它的收益范围：<b>单独做</b>是只上这一项，<b>最后加</b>
-      是其余都已启用后再加它。两者差得多，说明它和别的措施省的是同一段损失，先做后做差别大。例如“
-      {example.name}”单独做 {points(example.standalone)}、最后加{" "}
-      {points(example.marginal)}，分摊值 {points(example.shapley)}{" "}
-      介于两者之间。下面“组合收益”按最优顺序逐项加入，那里的增量因此和分摊值不同。
+      是其余都已启用后再加它；差得多说明它和别的措施省的是同一段损失（如“
+      {example.name}”）。
     </p>
   );
 }

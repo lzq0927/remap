@@ -623,66 +623,68 @@ export default function StepAllocate() {
               )}
           </section>
 
-          <section className="rw-card rw-explain" aria-label="分配依据">
-            <h2>为什么这样分配</h2>
-            <ol>
-              <li>
-                <p>
-                  任务每运行 1 小时，平均损失 ρ 小时。ρ 是各故障模式的“事件率 ×
-                  单次等效损失”之和，对模块可以直接相加。
-                </p>
-                <Formula>
-                  A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)，ρ = Σᵢ λᵢ ·
-                  MTTRᵢ
-                </Formula>
-              </li>
-              <li>
-                <p>
-                  由目标反推系统允许的总损失负荷：ρ* = (1 − {percent(fixed)}) /{" "}
-                  {percent(target)} − 1 = {allocation.load.toFixed(4)}
-                  {reserve > 0 &&
-                    `（${percent(fixed)} 是备卡冗余 ${percent(reserve, 1)} 与公共开销 ${percent(overhead)} 合在一起，都按第 3 步方案做到的值）`}
-                  。
-                  {allocation.pinnedLoad > 0 &&
-                    `单独指定目标的模块先占用 ${allocation.pinnedLoad.toFixed(5)}，余下 ${allocation.freeLoad.toFixed(4)} 分给其余模块。`}
-                </p>
-              </li>
-              <li>
-                <p>
-                  按 <strong>{info.name}</strong>{" "}
-                  的权重把余下的预算分给各模块。权重合计为
-                  1，所以各模块目标合成后恰好回到系统目标。
-                </p>
-                <Formula>{info.formula}</Formula>
-                <ul>
-                  {info.reasoning.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-                {allocation.waterline !== null && (
+          <Fold title="为什么这样分配：方法与公式">
+            <section className="rw-card rw-explain" aria-label="分配依据">
+              <h2>为什么这样分配</h2>
+              <ol>
+                <li>
                   <p>
-                    本次解出的统一水位 ρ₀ = {allocation.waterline.toFixed(5)}
-                    ，相当于每个被压低的模块可用度{" "}
-                    {percent(1 / (1 + allocation.waterline))}。
+                    任务每运行 1 小时，平均损失 ρ 小时。ρ 是各故障模式的“事件率
+                    × 单次等效损失”之和，对模块可以直接相加。
                   </p>
-                )}
-              </li>
-              <li>
-                <p>
-                  模块目标可用度 Aᵢ* = 1 / (1 +
-                  ρᵢ*)，表示“只有这个模块出故障时”系统能达到的可用度。每个模块的预算可以靠降低故障频次兑现，也可以靠缩短单次损失兑现：
-                </p>
-                <Formula>
-                  每周损失预算 = 故障频次 × 单次等效损失　⇒　频次 ≤ 预算 /
-                  单次损失　或　单次损失 ≤ 预算 / 频次
-                </Formula>
-              </li>
-            </ol>
-            <p className="rw-hint">
-              <strong>适用范围：</strong>
-              {info.fit}
-            </p>
-          </section>
+                  <Formula>
+                    A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)，ρ = Σᵢ λᵢ ·
+                    MTTRᵢ
+                  </Formula>
+                </li>
+                <li>
+                  <p>
+                    由目标反推系统允许的总损失负荷：ρ* = (1 − {percent(fixed)})
+                    / {percent(target)} − 1 = {allocation.load.toFixed(4)}
+                    {reserve > 0 &&
+                      `（${percent(fixed)} 是备卡冗余 ${percent(reserve, 1)} 与公共开销 ${percent(overhead)} 合在一起，都按第 3 步方案做到的值）`}
+                    。
+                    {allocation.pinnedLoad > 0 &&
+                      `单独指定目标的模块先占用 ${allocation.pinnedLoad.toFixed(5)}，余下 ${allocation.freeLoad.toFixed(4)} 分给其余模块。`}
+                  </p>
+                </li>
+                <li>
+                  <p>
+                    按 <strong>{info.name}</strong>{" "}
+                    的权重把余下的预算分给各模块。权重合计为
+                    1，所以各模块目标合成后恰好回到系统目标。
+                  </p>
+                  <Formula>{info.formula}</Formula>
+                  <ul>
+                    {info.reasoning.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                  {allocation.waterline !== null && (
+                    <p>
+                      本次解出的统一水位 ρ₀ = {allocation.waterline.toFixed(5)}
+                      ，相当于每个被压低的模块可用度{" "}
+                      {percent(1 / (1 + allocation.waterline))}。
+                    </p>
+                  )}
+                </li>
+                <li>
+                  <p>
+                    模块目标可用度 Aᵢ* = 1 / (1 +
+                    ρᵢ*)，表示“只有这个模块出故障时”系统能达到的可用度。每个模块的预算可以靠降低故障频次兑现，也可以靠缩短单次损失兑现：
+                  </p>
+                  <Formula>
+                    每周损失预算 = 故障频次 × 单次等效损失　⇒　频次 ≤ 预算 /
+                    单次损失　或　单次损失 ≤ 预算 / 频次
+                  </Formula>
+                </li>
+              </ol>
+              <p className="rw-hint">
+                <strong>适用范围：</strong>
+                {info.fit}
+              </p>
+            </section>
+          </Fold>
 
           <Disclosure title="对比几种方法的分配结果">
             <div className="rw-table-wrap">

@@ -168,7 +168,7 @@ describe("阶段节省与MTBF单项收益审计", () => {
       analyze(current).design.system.availability,
       12,
     );
-    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0223, 3);
+    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0306, 3);
     expect(fixedDesign).toBeGreaterThan(oldDesign + 0.02);
   });
 });

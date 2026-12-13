@@ -38,29 +38,33 @@ const ink = "#101828",
   networkPanel = "#f3f6fd",
   networkStroke = "#bccbe9",
   accent = "#1d5fd0";
-/** 固定的周损失小时色尺；跨规模、现状与设计后保持一致：浅蓝表示损失少，越多越红。 */
-const heatSteps = [
-  { from: 40, fill: "#e96356", label: "40 h" },
-  { from: 12, fill: "#f8c7c1", label: "12 h" },
-  { from: 0, fill: "#e8f3ff", label: "0–3 h" },
+/**
+ * 固定的周损失小时色尺；跨规模、现状与设计后保持一致：浅蓝表示损失少，越多越红。
+ * 每周损失几个小时的器件（如 HBM、NPU 其余部分）已经是主要损失来源，6 小时起就明显偏红。
+ */
+const heatStops = [
+  { at: 0, rgb: [232, 243, 255], label: "" },
+  { at: 1, rgb: [226, 239, 255], label: "0–1 h" },
+  { at: 6, rgb: [244, 160, 149], label: "6 h" },
+  { at: 25, rgb: [222, 76, 62], label: "25 h" },
 ];
+const rgbOf = (rgb: number[]) => `rgb(${rgb.join(",")})`;
+const heatSteps = heatStops
+  .slice(1)
+  .reverse()
+  .map((s) => ({ from: s.at, fill: rgbOf(s.rgb), label: s.label }));
 const heatOf = (loss: number) => {
-  const stops = [
-    { at: 0, rgb: [232, 243, 255] },
-    { at: 3, rgb: [220, 236, 255] },
-    { at: 12, rgb: [248, 199, 193] },
-    { at: 40, rgb: [233, 99, 86] },
-  ];
-  const v = Math.min(40, Math.max(0, loss)),
+  const top = heatStops[heatStops.length - 1].at,
+    v = Math.min(top, Math.max(0, loss)),
     i = Math.max(
       1,
-      stops.findIndex((s) => s.at >= v),
+      heatStops.findIndex((s) => s.at >= v),
     ),
-    a = stops[i - 1],
-    b = stops[i],
+    a = heatStops[i - 1],
+    b = heatStops[i],
     t = (v - a.at) / (b.at - a.at);
   return {
-    fill: `rgb(${a.rgb.map((n, j) => Math.round(n + (b.rgb[j] - n) * t)).join(",")})`,
+    fill: rgbOf(a.rgb.map((n, j) => Math.round(n + (b.rgb[j] - n) * t))),
   };
 };
 /** 故障频次：每周 1 次以上写“x 次/周”，更少见的换成每年几次或几年一次。 */
