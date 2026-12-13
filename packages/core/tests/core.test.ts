@@ -603,7 +603,7 @@ describe("分配：各方法都与系统目标闭合", () => {
     // 方案整体达标时，每个模块都在预算内，而且余量按同一比例留（都用掉预算的约 74%）
     const done = gaps(assess(model), result),
       usage = done.filter((m) => free.some((f) => f.id === m.id));
-    for (const m of usage) expect(m.usage, m.id).toBeCloseTo(0.738, 2);
+    for (const m of usage) expect(m.usage, m.id).toBeCloseTo(0.747, 2);
     expect(done.filter((m) => m.status !== "met")).toEqual([]);
     // 现状对着同一份预算：光模块超得最多
     const now = gaps(assess(model, applyMeasures(model, new Set())), result);
@@ -765,7 +765,7 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     );
     expect(again.contributions.items).toEqual(first.contributions.items);
   });
-  it("默认场景：现状约 60%，组件级 +15.2、系统级（含备卡冗余）+20.6，到 95.8%", () => {
+  it("默认场景：现状略低于 60%，组件级 +15.3、系统级（含备卡冗余）+20.7，到 95.8%", () => {
     const model = defaultCoreModel(),
       result = analyze(model);
     expect(model.measures.length).toBeGreaterThanOrEqual(30);
@@ -864,20 +864,20 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
         ids ? applyMeasures(model, new Set(ids)) : applyMeasures(model),
       ).modules.find((m) => m.id === "aicore")!.load * 168;
     expect(perWeek(fitOf("aicore", result.design))).toBeCloseTo(3.15, 2);
-    expect(sdcHours([])).toBeCloseTo(14.03, 1);
+    expect(sdcHours([])).toBeCloseTo(14.25, 1);
     expect(
       sdcHours(
         model.measures
           .filter((m) => m.enabled && layerOf(m.category) === "component")
           .map((m) => m.id),
       ),
-    ).toBeCloseTo(5.05, 1);
-    expect(sdcHours(null)).toBeCloseTo(0.62, 1);
+    ).toBeCloseTo(5.13, 1);
+    expect(sdcHours(null)).toBeCloseTo(0.63, 1);
     // 不补“漏检静默故障定期校验”：静默故障还剩约 2.4 小时/周，方案只到约 94.3%，推荐补的正是这一项
     const userPlan = structuredClone(model);
     userPlan.measures.find((m) => m.id === "sdc-audit")!.enabled = false;
     const userResult = analyze(userPlan);
-    expect(userResult.design.system.availability).toBeCloseTo(0.9434, 3);
+    expect(userResult.design.system.availability).toBeCloseTo(0.9429, 3);
     expect(userResult.recommendation.kind).toBe("add");
     expect(userResult.recommendation.add).toEqual(["sdc-audit"]);
     expect(userResult.recommendation.availability).toBeCloseTo(
@@ -895,16 +895,16 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
       component = upTo(["component"]),
       final = result.design.system,
       pp = (value: number) => Math.round(value * 1000) / 10;
-    expect(base.availability).toBeCloseTo(0.6001, 3);
-    expect(component.availability).toBeCloseTo(0.7525, 3);
-    expect(final.availability).toBeCloseTo(0.958, 3);
+    expect(base.availability).toBeCloseTo(0.5978, 3);
+    expect(component.availability).toBeCloseTo(0.7512, 3);
+    expect(final.availability).toBeCloseTo(0.9577, 3);
     expect(upTo(["component", "system"]).availability).toBe(final.availability);
     expect([
       pp(base.availability),
       pp(component.availability - base.availability),
       pp(final.availability - component.availability),
       pp(final.availability),
-    ]).toEqual([60, 15.2, 20.5, 95.8]);
+    ]).toEqual([59.8, 15.3, 20.7, 95.8]);
     // 组件级改的是 MTBF；系统级改的是单次等效损失和备卡冗余（约 13% → 约 1.8%）
     expect(component.mtbfHours).toBeCloseTo(final.mtbfHours, 12);
     expect(component.reserve).toBe(base.reserve);
@@ -968,9 +968,9 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     ).not.toEqual(
       expect.arrayContaining(["process.failHours", "elastic.failHours"]),
     );
-    // 影响范围 31.5%：折成整任务、摊到每次中断上的单次等效损失 7.5 分钟 → 1.2 分钟
-    expect(result.baseline.system.mttrHours * 60).toBeCloseTo(7.49, 1);
-    expect(result.design.system.mttrHours * 60).toBeCloseTo(1.23, 1);
+    // 影响范围 32%：折成整任务、摊到每次中断上的单次等效损失 7.6 分钟 → 1.2 分钟
+    expect(result.baseline.system.mttrHours * 60).toBeCloseTo(7.58, 1);
+    expect(result.design.system.mttrHours * 60).toBeCloseTo(1.25, 1);
     // 到 95% 允许的单次等效损失：(（1 − 备卡冗余与开销）/ 0.95 − 1) × MTBF ≈ 1.67 分钟
     expect(
       ((1 - result.design.system.overhead) / 0.95 - 1) *
@@ -1018,7 +1018,7 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     const model = underplanned(),
       result = analyze(model),
       process = model.measures.find((m) => m.id === "fast-recover")!;
-    expect(result.design.system.availability).toBeCloseTo(0.9423, 3);
+    expect(result.design.system.availability).toBeCloseTo(0.9417, 3);
     // 一轮推荐：不加机制，只调一个已启用措施的参数就达标
     const rec = result.recommendation;
     expect(rec.kind).toBe("tune");
@@ -1028,7 +1028,7 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
       ["tighten", "sdc-detection", "coverage", 0.8, 0.905],
     ]);
     expect(rec.availability).toBeGreaterThanOrEqual(model.scenario.target);
-    expect(rec.availability).toBeCloseTo(0.9528, 3);
+    expect(rec.availability).toBeCloseTo(0.9524, 3);
     expect(rec.tune.reduce((sum, m) => sum + m.gain, 0)).toBeCloseTo(
       rec.availability - result.design.system.availability,
       9,
@@ -1045,7 +1045,7 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     expect(after.recommendation.kind).toBe("met");
     expect(after.design.system.availability).toBeCloseTo(rec.availability, 12);
     expect(after.design.system.mtbfHours * 60).toBeCloseTo(49.23, 1);
-    expect(after.design.system.mttrHours * 60).toBeCloseTo(1.47, 1);
+    expect(after.design.system.mttrHours * 60).toBeCloseTo(1.49, 1);
     // 检出率只有 80% 时，剩余损失最大的是静默故障漏检后的发现时间
     expect(loadByStage(result.design)[0].id).toBe("late");
     // 已启用的措施都标成“参数不改进”时不再调参数，退回到补充最少的措施
@@ -1055,7 +1055,7 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     expect(added.kind).toBe("add");
     expect(added.add).toEqual(["sdc-abft"]);
     expect(added.minimal).toBe(true);
-    expect(added.availability).toBeCloseTo(0.9536, 3);
+    expect(added.availability).toBeCloseTo(0.9533, 3);
     // 推荐的每一项都不可少：去掉任何一项都会低于目标
     for (const m of locked.measures)
       if (added.add.includes(m.id)) m.enabled = true;
@@ -1203,9 +1203,9 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
       afterComponent.availability,
       12,
     );
-    // 组件级四项合计 +15.2 个百分点：光模块 +10.5、AICore 压测 +3.0、HBM +1.1、在线压测 +0.6
+    // 组件级四项合计 +15.3 个百分点：光模块 +10.5、AICore 压测 +3.0、HBM +1.2、在线压测 +0.6
     expect(component.map((s) => Math.round(s.gain * 1000) / 10)).toEqual([
-      10.5, 3, 1.1, 0.6,
+      10.5, 3, 1.2, 0.6,
     ]);
     // 系统级里收益最大的是容错组网（减少备卡冗余），其次是弹性恢复、漏检静默故障定期校验、亚健康自感知
     const system = staged.steps.filter((s) => s.category !== "prevent");
@@ -1215,11 +1215,11 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
       "sdc-audit",
       "slow-detect",
     ]);
-    expect(system[0].gain).toBeCloseTo(0.0969, 3);
-    expect(system[2].gain).toBeCloseTo(0.0274, 3);
-    expect(system[3].gain).toBeCloseTo(0.0148, 3);
+    expect(system[0].gain).toBeCloseTo(0.0967, 3);
+    expect(system[2].gain).toBeCloseTo(0.0278, 3);
+    expect(system[3].gain).toBeCloseTo(0.0147, 3);
     expect(staged.steps[staged.steps.length - 1].availability).toBeCloseTo(
-      0.958,
+      0.9577,
       3,
     );
   });
@@ -1709,7 +1709,7 @@ describe("模型校验与早期模型", () => {
       up = sweetRoute(model);
     // 计划值保守的方案 94.2%：已启用措施的参数加码就能走到 96%
     expect(up.direction).toBe("up");
-    expect(up.from).toBeCloseTo(0.9423, 3);
+    expect(up.from).toBeCloseTo(0.9417, 3);
     expect(up.reached).toBe(true);
     expect(up.availability).toBeGreaterThanOrEqual(robust);
     expect(up.availability - robust).toBeLessThan(0.005);
@@ -1718,7 +1718,7 @@ describe("模型校验与早期模型", () => {
     const shorter = underplanned();
     shorter.measures.find((m) => m.id === "sdc-audit")!.enabled = false;
     const further = sweetRoute(shorter);
-    expect(further.from).toBeCloseTo(0.8863, 3);
+    expect(further.from).toBeCloseTo(0.885, 3);
     expect(further.reached).toBe(true);
     expect(further.moves.some((m) => m.kind === "tighten")).toBe(true);
     expect(
@@ -1761,7 +1761,7 @@ describe("模型校验与早期模型", () => {
     // 不允许加码时只能靠措施库的计划值：补一项措施到目标
     const plain = sweetRoute(model, 0, { stretch: 0 });
     expect(plain.reached).toBe(true);
-    expect(plain.availability).toBeCloseTo(0.9536, 3);
+    expect(plain.availability).toBeCloseTo(0.9533, 3);
     expect(plain.moves.map((m) => [m.kind, m.id])).toEqual([
       ["add", "sdc-abft"],
     ]);
@@ -1773,7 +1773,7 @@ describe("模型校验与早期模型", () => {
     // 默认方案 95.8%：到稳健目标 96% 不用补措施，把两个参数再加码一点即可
     const normal = sweetRoute(defaultCoreModel());
     expect(normal.direction).toBe("up");
-    expect(normal.from).toBeCloseTo(0.958, 3);
+    expect(normal.from).toBeCloseTo(0.9577, 3);
     expect(normal.reached).toBe(true);
     expect(normal.moves.map((m) => [m.kind, m.id])).toEqual([
       ["tighten", "sdc-audit"],
