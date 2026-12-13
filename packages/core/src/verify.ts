@@ -80,9 +80,17 @@ export interface SimulationSummary {
   events: number;
   mtbfHours: number;
   mttrHours: number;
+  /** 主体部分的分箱：从“中位数 − 4 个主体标准差”到最大值。 */
   histogram: { from: number; to: number; count: number }[];
-  /** 低于直方图左边界、并入最左一箱的窗口数。 */
+  /**
+   * 低于直方图左边界的窗口数（左侧长尾，通常是遇到了长时间漏检的窗口）。
+   * 有 bodyDeviation 的结果里它们不计入任何一箱；更早保存的结果里并在最左一箱。
+   */
   histogramTail: number;
+  /** 主体（去掉左侧长尾之后）的中位数。更早保存的结果没有这一项。 */
+  bodyCenter?: number;
+  /** 主体的标准差：主体中位数到主体第 84 百分位的距离，不受左侧长尾影响。更早保存的结果没有这一项。 */
+  bodyDeviation?: number;
   /** 各模块在窗口内的平均损失小时。 */
   moduleLossHours: Record<string, number>;
   overheadLossHours: number;
@@ -199,8 +207,12 @@ export function simulate(
   const min = sorted[0],
     max = sorted[trials - 1],
     bins = 24,
-    // 个别窗口会被一次长时间漏检拖得很低；分箱从第 10 百分位起，更低的窗口并入最左一箱。
-    floor = quantile(0.1),
+    // 窗口损失的主体是很多次小损失相加，接近正态；个别窗口会被一次长时间漏检拖得很低，形成左侧长尾。
+    // 分箱只覆盖主体：从“中位数 − 4 个主体标准差”起，主体标准差取上半边（中位数到第 84 百分位），
+    // 不受长尾影响；更低的窗口单独计数，不并进任何一箱。
+    median = quantile(0.5),
+    spread = quantile(0.8413) - median,
+    floor = spread > 0 ? Math.max(min, median - 4 * spread) : min,
     width = (max - floor) / bins || 1e-6;
   const histogram = Array.from({ length: bins }, (_, i) => ({
     from: floor + i * width,
@@ -210,10 +222,14 @@ export function simulate(
   let histogramTail = 0;
   for (const value of samples) {
     if (value < floor) histogramTail++;
-    histogram[
-      Math.max(0, Math.min(bins - 1, Math.floor((value - floor) / width)))
-    ].count++;
+    else
+      histogram[Math.min(bins - 1, Math.floor((value - floor) / width))]
+        .count++;
   }
+  // 主体的中心和标准差：去掉长尾之后的中位数，以及它到主体第 84 百分位的距离
+  const tailShare = histogramTail / trials,
+    bodyCenter = quantile(tailShare + 0.5 * (1 - tailShare)),
+    bodyDeviation = quantile(tailShare + 0.8413 * (1 - tailShare)) - bodyCenter;
   return {
     trials,
     seed,
@@ -233,6 +249,8 @@ export function simulate(
     mttrHours: events > 0 ? lossTotal / events : 0,
     histogram,
     histogramTail,
+    bodyCenter,
+    bodyDeviation,
     moduleLossHours: Object.fromEntries(
       model.modules.map((m, i) => [m.id, moduleLoss[i] / trials]),
     ),

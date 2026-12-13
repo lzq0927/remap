@@ -1710,6 +1710,26 @@ h2.rw-direction {
 .rw-hist-bar.is-miss {
   fill: var(--rw-neutral-mark);
 }
+/* 正态参考线与左侧长尾的文字注明 */
+.rw-hist-reference {
+  fill: none;
+  stroke: var(--rw-ink);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+}
+.rw-hist-tail {
+  fill: var(--rw-ink-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rw-key.is-dash {
+  width: 18px;
+  height: 0;
+  border-radius: 0;
+  background: none;
+  border-top: 2px dashed var(--rw-ink);
+}
 .rw-hist-bar:hover,
 .rw-hist-bar:focus {
   filter: brightness(0.85);

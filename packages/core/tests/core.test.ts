@@ -1265,9 +1265,42 @@ describe("验证：独立仿真", () => {
     expect(
       simulated.moduleLossHours.a / analytic.modules[0].lossHours,
     ).toBeCloseTo(1, 1);
-    expect(simulated.histogram.reduce((sum, bin) => sum + bin.count, 0)).toBe(
-      4000,
+    // 直方图只分主体；落在左边界以外的窗口单独计数，两部分合起来是全部窗口
+    expect(
+      simulated.histogram.reduce((sum, bin) => sum + bin.count, 0) +
+        simulated.histogramTail,
+    ).toBe(4000);
+  });
+  it("窗口可用度的直方图只画主体：左侧长尾单独计数，主体接近正态", () => {
+    // 采用推荐后的默认场景：多数窗口是很多次小损失相加，少数窗口遇到一次 48 小时的静默漏检
+    const model = defaultCoreModel(),
+      adopted = { ...model, measures: recommend(model).measures! },
+      summary = verify(adopted, { trials: 4000, seed: 20261126 }).design,
+      body = summary.trials - summary.histogramTail;
+    // 长尾不再凑成固定的 10%，也不并进最左一箱
+    expect(summary.histogramTail).toBeGreaterThan(0);
+    expect(summary.histogramTail / summary.trials).toBeLessThan(0.08);
+    expect(summary.histogram.reduce((sum, bin) => sum + bin.count, 0)).toBe(
+      body,
     );
+    expect(summary.histogram[0].count).toBeLessThan(0.02 * body);
+    // 长尾把均值拉到中位数以下；主体的标准差远小于全部窗口的标准差
+    expect(summary.mean).toBeLessThan(summary.p50);
+    expect(summary.bodyDeviation!).toBeLessThan(summary.standardDeviation / 5);
+    // 主体接近正态：峰在主体中位数附近，中位数 ± 1 个标准差之内约有 68% 的主体窗口
+    const center = summary.bodyCenter!,
+      deviation = summary.bodyDeviation!,
+      peak = summary.histogram.reduce((a, b) => (b.count > a.count ? b : a));
+    expect(Math.abs((peak.from + peak.to) / 2 - center)).toBeLessThan(
+      deviation,
+    );
+    const within = summary.histogram
+      .filter(
+        (bin) => bin.from >= center - deviation && bin.to <= center + deviation,
+      )
+      .reduce((sum, bin) => sum + bin.count, 0);
+    expect(within / body).toBeGreaterThan(0.5);
+    expect(within / body).toBeLessThan(0.75);
   });
   it("达标设计通过均值与一致性判定，未实测的措施只给出提醒", () => {
     const model = defaultCoreModel(),

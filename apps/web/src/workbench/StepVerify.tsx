@@ -268,9 +268,9 @@ export default function StepVerify() {
               <h2>各窗口可用度的分布</h2>
               <Histogram summary={result.design} target={result.target} />
               <p className="rw-hint">
-                每根柱子是可用度落在该区间的窗口数。
+                每根柱子是可用度落在该区间的窗口数。多数窗口的损失是很多次小故障相加，所以主体接近正态（虚线是按主体的中位数和标准差画的正态参考）。
                 {result.design.histogramTail > 0 &&
-                  `最左一根还包含 ${result.design.histogramTail} 个更低的窗口（最低 ${percent(result.design.min)}），通常是遇到了长时间漏检。`}
+                  `整体不是正态：另有 ${result.design.histogramTail} 个窗口（${percent(result.design.histogramTail / result.design.trials, 1)}）落在图的左边界以外，最低 ${percent(result.design.min)}，通常是这一周遇到了长时间漏检的静默故障，一次就丢掉几十个小时。这条长尾把均值（${percent(result.design.mean)}）拉到中位数（${percent(result.design.p50)}）以下，图上没有把它们并进柱子。`}
                 系统 MTBF 仿真值 {duration(result.design.mtbfHours)}
                 ，单次等效损失 {duration(
                   result.design.mttrHours,
@@ -416,18 +416,37 @@ function Histogram({
     bottom = 34,
     plotWidth = width - left - right,
     plotHeight = height - top - bottom;
-  const first = summary.histogram[0].from,
+  const tail = summary.histogramTail,
+    // 更早保存的结果把左侧长尾并在最左一箱里：画之前拿出来，长尾只用文字注明
+    bars = summary.histogram.map((bin, index) =>
+      index === 0 && summary.bodyDeviation === undefined
+        ? { ...bin, count: Math.max(0, bin.count - tail) }
+        : bin,
+    ),
+    first = bars[0].from,
+    binWidth = bars[0].to - bars[0].from,
     low = Math.min(first, target),
     high = Math.max(summary.max, target),
     pad = (high - low) * 0.04 || 0.001,
-    // 左端有并入的低值窗口时不再留白，让“≤”刻度正好对齐最左一箱。
-    from =
-      low === first && summary.histogramTail > 0
-        ? first
-        : Math.max(0, low - pad),
+    from = Math.max(0, low - pad),
     to = Math.min(1, high + pad),
     x = (value: number) => left + ((value - from) / (to - from)) * plotWidth,
-    peak = Math.max(...summary.histogram.map((b) => b.count), 1),
+    // 正态参考：按主体的中位数和标准差，换算成每一箱的期望窗口数
+    center = summary.bodyCenter,
+    deviation = summary.bodyDeviation,
+    reference =
+      center !== undefined && deviation !== undefined && deviation > 0
+        ? (value: number) =>
+            ((summary.trials - tail) *
+              binWidth *
+              Math.exp(-0.5 * ((value - center) / deviation) ** 2)) /
+            (deviation * Math.sqrt(2 * Math.PI))
+        : null,
+    peak = Math.max(
+      ...bars.map((b) => b.count),
+      reference && center !== undefined ? reference(center) : 0,
+      1,
+    ),
     step = niceStep(peak),
     top0 = Math.ceil(peak / step) * step,
     y = (value: number) => top + plotHeight - (value / top0) * plotHeight;
@@ -441,6 +460,12 @@ function Histogram({
         达到目标的窗口
         <span className="rw-key is-miss" />
         未达到目标的窗口
+        {reference && (
+          <>
+            <span className="rw-key is-dash" />
+            正态参考（主体）
+          </>
+        )}
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
@@ -466,7 +491,7 @@ function Histogram({
             </text>
           </g>
         ))}
-        {summary.histogram.map((bin, index) => {
+        {bars.map((bin, index) => {
           if (!bin.count) return null;
           const x0 = x(bin.from),
             x1 = x(bin.to),
@@ -486,10 +511,7 @@ function Histogram({
                 <>
                   <strong>{bin.count} 个窗口</strong>
                   <span>
-                    可用度{" "}
-                    {index === 0 && summary.histogramTail > 0
-                      ? "低于 " + percent(bin.to)
-                      : percent(bin.from) + " – " + percent(bin.to)}
+                    可用度 {percent(bin.from)} – {percent(bin.to)}
                   </span>
                   <strong>{percent(bin.count / summary.trials, 1)}</strong>
                   <span>占全部窗口</span>
@@ -498,6 +520,25 @@ function Histogram({
             />
           );
         })}
+        {reference && (
+          <path
+            className="rw-hist-reference"
+            d={Array.from({ length: 97 }, (_, i) => {
+              const value = first + (i / 96) * (summary.max - first);
+              return `${i ? "L" : "M"}${x(value).toFixed(1)},${y(reference(value)).toFixed(1)}`;
+            }).join("")}
+          />
+        )}
+        {tail > 0 && (
+          <text className="rw-hist-tail" x={left + 6} y={top + 12}>
+            <tspan>← 另有 {tail} 个窗口（</tspan>
+            <tspan>{percent(tail / summary.trials, 1)}</tspan>
+            <tspan>）</tspan>
+            <tspan x={left + 6} dy={15}>
+              低于 {percent(first)}，最低 {percent(summary.min)}
+            </tspan>
+          </text>
+        )}
         <line
           className="rw-target-line"
           x1={targetX}
@@ -521,9 +562,7 @@ function Histogram({
             y={height - 10}
             textAnchor={index === 0 ? "start" : index === 2 ? "end" : "middle"}
           >
-            {(index === 0 && value === first && summary.histogramTail > 0
-              ? "≤ "
-              : "") + percent(value)}
+            {percent(value)}
           </text>
         ))}
       </svg>
