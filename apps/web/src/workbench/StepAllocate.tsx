@@ -67,6 +67,12 @@ export default function StepAllocate() {
 
   return (
     <div className="rw-stack">
+      {/* 先看全貌：系统目标分到架构上每处硬件是多少，下面再讲目标怎么定、预算怎么分 */}
+      <ArchitectureDiagram
+        views={["target"]}
+        title="架构上的目标"
+        hint="系统目标分到架构图上的结果：每处硬件旁是对应模块的目标可用度和损失预算。目标怎么随规模确定、预算按什么方法分到各模块，见下面几节；改了规模、目标或分配方法，图上的数字随之更新。"
+      />
       {/* 有域级要求时，目标由参考规模折算，固定域先冻结；否则按“规模—目标”对照 */}
       {model.requirements ? <ReferenceRequirements /> : <ScaleTarget />}
 
@@ -641,11 +647,6 @@ export default function StepAllocate() {
         </div>
       </div>
       {!model.requirements && <ReferenceRequirements />}
-      <ArchitectureDiagram
-        views={["target"]}
-        title="架构上的目标"
-        hint="把上表的分配结果标到系统架构图上：每处硬件旁是对应模块的目标可用度和损失预算。"
-      />
     </div>
   );
 }
