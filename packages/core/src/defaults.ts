@@ -11,10 +11,16 @@ const seconds = (value: number) => value / 3600;
 
 /**
  * 默认场景的来源：
- * - 故障率：用户 2026-11-26 给定，50 万卡现状 MTBF 17 分钟，折合每卡 7059 FIT；
- *   HBM 占现状 15%（1059 FIT）、NPU 其他模块占现状 15%（1059 FIT）。
- *   光模块由“只改进光模块（做到每卡 50 FIT）后 MTBF 为 36 分钟”反推：3775 FIT，占现状 53.5%。
- *   其余 16.5%（1166 FIT）。静默故障占全部故障 1.4%、其中 AICore 占 85%（2026-11-12 周度用户场景），计在其余部分里。
+ * - 故障率：用户 2026-11-26 给定，50 万卡现状 MTBF 17 分钟，折合每卡 7059 FIT（593 次/周）。
+ *   HBM、NPU 其余部分各 850 FIT（各 71 次/周，用户 2026-12-13 给定）。
+ *   光模块由“只改进光模块（做到每卡 50 FIT）后 MTBF 为 36 分钟”反推：3775 FIT（317 次/周），占现状 53.5%。
+ *   其余 22.4%（1584 FIT）。AICore 静默故障按“现状每周损失 14 小时”（用户 2026-12-13 给定）反推，
+ *   折合静默故障占全部故障 2.0%、其中 AICore 占 85%（原先按 2026-11-12 周度用户场景取 1.4%），计在其余部分里。
+ * - 影响范围 0.4：恢复链参数不变时，MTBF 17 分钟对应的可用度不到 50%；用户 2026-12-13 给定现状约 60%，
+ *   由此反推一次故障平均只打断全集群 40% 的在跑算力（实际恢复约 19 分钟，折合等效损失约 7.8 分钟）。属反推值，待核实。
+ * - 冗余预留：坏一张卡要整组降级调度，为此预留的冗余算力 = 降级调度的颗粒度 ÷ 调度域规模。
+ *   现状颗粒度 128 卡、容错组网后 8 卡（用户 2026-12-13 给定）；调度域按 1024 卡计是假设，
+ *   由“容错组网提升约 11 个百分点”反推：128/1024 = 12.5% → 8/1024 = 0.78%。
  * - 其余部分的模块拆分：按 2026-10-14 基线故障库各对象的相对构成折算，属先验。
  * - 检测与恢复链：2026-11-24 用户给出的现有措施与预计改进（见下方常量）；
  *   中断类故障的检出率按 100% 计（用户 2026-11-26 确认），不设“故障检测”措施。
@@ -26,15 +32,23 @@ const REFERENCE_CARDS = 500000;
 const fitAtMtbf = (hours: number) => 1e9 / (hours * REFERENCE_CARDS);
 // 现状 MTBF 17 分钟。
 const TOTAL_FIT = fitAtMtbf(17 / 60);
-const HBM_FIT = TOTAL_FIT * 0.15;
-const NPU_FIT = TOTAL_FIT * 0.15;
+const HBM_FIT = 850;
+const NPU_FIT = 850;
 // 光模块按每卡等效 FIT 计，不再乘只数。下一代光模块为每卡 50 FIT，
 // 只做这一项后 MTBF 为 36 分钟，由此反推光模块的现状 FIT。
 const OPTICAL_NEXT_FIT = 50;
 const OPTICAL_FIT = TOTAL_FIT - fitAtMtbf(36 / 60) + OPTICAL_NEXT_FIT;
-const AICORE_SDC_FIT = TOTAL_FIT * 0.014 * 0.85;
-const OTHER_SDC_FIT = TOTAL_FIT * 0.014 * 0.15;
-// 其余部分（约 16.5%），扣除 AICore 静默分支后按基线故障库的相对构成拆到各模块。
+// 静默故障占全部故障 2.0%：由“AICore 静默故障现状每周损失 14 小时”反推。
+const SDC_SHARE = 0.02;
+const AICORE_SDC_FIT = TOTAL_FIT * SDC_SHARE * 0.85;
+const OTHER_SDC_FIT = TOTAL_FIT * SDC_SHARE * 0.15;
+// 一次故障平均影响的在跑算力占比：由现状可用度约 60% 反推。
+const IMPACT = 0.4;
+// 冗余预留 = 降级调度的颗粒度 ÷ 调度域规模。
+const RESERVE_DOMAIN = 1024;
+const RESERVE_UNIT = 128;
+const RESERVE_UNIT_NEXT = 8;
+// 其余部分（约 22.4%），扣除 AICore 静默分支后按基线故障库的相对构成拆到各模块。
 const REST_FIT = TOTAL_FIT - OPTICAL_FIT - HBM_FIT - NPU_FIT - AICORE_SDC_FIT;
 // 2026-10-14 基线故障库：各对象 FIT 的分组合计，以及其中亚健康的部分。
 const restBasis = {
@@ -106,7 +120,7 @@ const hard = (
   lateDetectHours: seconds(60),
   reworkHours: REWORK,
   ladder: chain(true),
-  impact: 1,
+  impact: IMPACT,
   evidence,
 });
 const silent = (
@@ -128,7 +142,7 @@ const silent = (
   reworkHours: REWORK,
   // 假设：出错的核必须先隔离，重新调度进程无效，所以不走进程重调度。
   ladder: chain(false),
-  impact: 1,
+  impact: IMPACT,
   evidence,
 });
 // 亚健康不中断任务，性能损耗系数 0.1（影响系数）。检出率 0.8，检出后快照 / 降载 300 秒。
@@ -162,7 +176,7 @@ const userScenario = "2026-11-12 周度用户场景";
 const userRates =
   "用户 2026-11-26 给定：50 万卡现状 MTBF 17 分钟（每卡 7059 FIT）";
 const priorSplit =
-  "其余约 16.5% 的故障按 2026-10-14 基线故障库相对构成折算，属先验，待实测校准";
+  "其余约 22.4% 的故障按 2026-10-14 基线故障库相对构成折算，属先验，待实测校准";
 
 // 措施作用范围
 const HARD = [
@@ -213,6 +227,8 @@ const measure = (
   rationale,
   source: options.source ?? "",
 });
+// 静默故障在线校验占用的算力（反推值，见措施说明）。
+const SDC_CHECK_COST = 0.018;
 const user = {
   enabled: true,
   evidence: "planned" as const,
@@ -238,7 +254,7 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["hbm-uce"],
       [effect("fit", "reduce", 0.6)],
-      "新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（每卡 1059 FIT → 424 FIT）。",
+      "新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（每卡 850 FIT → 340 FIT，71 次/周 → 29 次/周）。",
       user,
     ),
     measure(
@@ -254,10 +270,10 @@ export function defaultMeasures(): Measure[] {
       "online-screen",
       "在线压测增强与筛查",
       "prevent",
-      ["node-fault", "npu-fault", "hbm-uce", "aicore-sdc"],
-      [effect("fit", "reduce", 0.1, 0.3)],
-      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组，失效率消减 10%；压测能筛掉的比例有限，加码上限按 30% 计（做不到 50%）。压测占用的时间未计入。",
-      user,
+      ["node-fault", "npu-fault", "aicore-sdc"],
+      [effect("fit", "reduce", 0.3, 0.4)],
+      "运行中周期压测并筛除异常资源，对 CPU、DDR、SSD、NPU 模组和 AICore，失效率消减 30%（HBM 的改进记在新纠错技术上，不重复计）；压测能筛掉的比例有限，加码上限按 40% 计（做不到 50%）。30% 由“组件级措施把 MTBF 从 17 分钟提到 51 分钟”反推，待核实。压测占用的时间未计入。",
+      { ...user, source: "用户方案（2026-12-13）" },
     ),
     measure(
       "memory-predict",
@@ -293,9 +309,12 @@ export function defaultMeasures(): Measure[] {
       "静默故障在线检测",
       "detect",
       SDC,
-      [effect("coverage", "set", 0.95, 0.99)],
-      "针对静默类故障：检出率从 90% 提到 95%，检测时间保持 10 秒；漏检分支减半。检出率最多可以做到 99%。",
-      user,
+      [
+        effect("coverage", "set", 0.99, 0.99),
+        effect("overhead", "add", SDC_CHECK_COST),
+      ],
+      "针对静默类故障：检出率从 90% 提到 99%，检测时间保持 10 秒；漏检分支只剩十分之一（AICore 静默故障每周损失 14 小时 → 约 0.6 小时）。在线校验占用算力按 1.8% 计：按 MTBF 51 分钟、单次等效损失约 1 分钟算时间可用度约 98%，要落在 95% 还有约 2 个百分点与故障无关的损耗，这里记为在线校验的开销，属反推值，待核实。",
+      { ...user, source: "用户方案（2026-12-13）" },
     ),
     measure(
       "slow-detect",
@@ -536,6 +555,25 @@ export function defaultMeasures(): Measure[] {
       "保存间隔从 10 分钟缩到 2 分钟（平均回滚重算 5 分钟 → 1 分钟），恢复时间从 10 分钟缩到 5 分钟，每次保存的阻塞从 4 秒降到 0.1 秒（保存开销 0.66% → 0.08%）。CKPT 回滚成功率 0.99 不变。",
       user,
     ),
+
+    // ---------- 容错组网：减少冗余预留 ----------
+    measure(
+      "tolerant-fabric",
+      "容错组网",
+      "tolerate",
+      [],
+      // 颗粒度做到 8 卡就是方案的终点：推荐和甜点路线不再往下加码
+      [
+        effect(
+          "reserve",
+          "set",
+          RESERVE_UNIT_NEXT / RESERVE_DOMAIN,
+          RESERVE_UNIT_NEXT / RESERVE_DOMAIN,
+        ),
+      ],
+      `缩小降级调度的颗粒度：原来坏一张卡要把所在的 ${RESERVE_UNIT} 张卡整组调度出去，容错组网后只调度 ${RESERVE_UNIT_NEXT} 张。为容错预留的冗余算力 = 颗粒度 ÷ 调度域规模，按 ${RESERVE_DOMAIN} 卡的调度域计，从 ${RESERVE_UNIT}/${RESERVE_DOMAIN} = 12.5% 降到 ${RESERVE_UNIT_NEXT}/${RESERVE_DOMAIN} = 0.78%。颗粒度 128 → 8 为用户给定；调度域 ${RESERVE_DOMAIN} 卡是假设，由“容错组网提升约 11 个百分点”反推，待核实。`,
+      { ...user, source: "用户方案（2026-12-13）" },
+    ),
   ];
 }
 
@@ -577,6 +615,8 @@ export function defaultCoreModel(): CoreModel {
       ],
       // CKPT 保存：每 10 分钟阻塞 4 秒。
       overhead: CKPT_BLOCK / (CKPT_INTERVAL + CKPT_BLOCK),
+      // 冗余预留：降级调度颗粒度 128 卡 ÷ 调度域 1024 卡 = 12.5%。
+      reserve: RESERVE_UNIT / RESERVE_DOMAIN,
       passRatio: 0.9,
     },
     groups: [
@@ -609,7 +649,7 @@ export function defaultCoreModel(): CoreModel {
         "optical",
         "network",
         "光模块",
-        "按每卡等效 FIT 计（占现状故障 53.5%，每卡 3775 FIT），不再乘光模块只数",
+        "按每卡等效 FIT 计（占现状故障 53.5%，每卡 3775 FIT，相当于每卡约 7.5 只 500 FIT 的光模块），不再乘光模块只数",
         { anchor: "optical" },
       ),
       module(
@@ -638,21 +678,21 @@ export function defaultCoreModel(): CoreModel {
         "静默数据错误",
         AICORE_SDC_FIT,
         userScenario +
-          "：静默占全部故障 1.4%，AICore 占其中 85%；检出率 90%，漏检后 48 小时才发现",
+          "：AICore 占静默故障 85%；检出率 90%，漏检后 48 小时才发现。用户 2026-12-13 给定现状每周损失 14 小时，由此反推静默故障占全部故障 2.0%",
       ),
       hard(
         "npu-fault",
         "npu",
         "运行中断",
         NPU_FIT,
-        userRates + "，NPU 其他模块占 15%",
+        userRates + "；NPU 其余部分 850 FIT（用户 2026-12-13 给定）",
       ),
       hard(
         "hbm-uce",
         "hbm",
         "不可纠正错误",
         HBM_FIT,
-        userRates + "，HBM 占 15%",
+        userRates + "；HBM 850 FIT，71 次/周（用户 2026-12-13 给定）",
       ),
       hard(
         "node-fault",

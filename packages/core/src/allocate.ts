@@ -2,6 +2,7 @@ import type { AllocationMethod, CoreModel } from "./model";
 import {
   applyMeasures,
   assess,
+  combineOverhead,
   eventPaths,
   unitCount,
   type Assessment,
@@ -167,6 +168,18 @@ function minEffort(loads: number[], budget: number) {
  * 把系统可用度目标分配到各模块。分配只依据未加措施的现状。
  * 直接指定了目标的模块先从总预算里扣除，剩下的再按所选方法分给其余模块。
  */
+/**
+ * 分配目标时扣掉的“与故障无关的损耗”：有域级要求时取要求里的预算；
+ * 否则是公共开销加上设计后的冗余预留——冗余预留按方案里已启用的措施（如容错组网）做到的值算，
+ * 现状的预留（如 12.5%）本身就超过了 5% 的总损失预算，拿它来分配没有意义。
+ */
+export const budgetOverhead = (model: CoreModel) =>
+  model.requirements?.overheadBudget ??
+  combineOverhead(
+    model.scenario.overhead,
+    applyMeasures(model).reserve ?? model.scenario.reserve,
+  );
+
 export function allocate(
   model: CoreModel,
   method: AllocationMethod = model.allocation.method,
@@ -175,7 +188,7 @@ export function allocate(
   const { hours, cards } = model.scenario,
     // 有域级要求时，系统目标按参考规模折算，公共开销取要求里的预算。
     target = targetAtScale(model, cards),
-    overhead = model.requirements?.overheadBudget ?? model.scenario.overhead,
+    overhead = budgetOverhead(model),
     load = Math.max(0, (1 - overhead) / target - 1),
     overheadFeasible = (1 - overhead) / target - 1 >= 0,
     uptime = hours / (1 + load),

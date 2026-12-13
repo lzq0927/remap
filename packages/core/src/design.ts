@@ -1,5 +1,6 @@
 import {
   higherIsBetter,
+  isScenarioParam,
   layerOf,
   readParam,
   type CoreModel,
@@ -386,8 +387,8 @@ const largestBase = (
   measure: Measure,
   param: Measure["effects"][number]["param"],
 ) =>
-  param === "overhead"
-    ? model.scenario.overhead
+  isScenarioParam(param)
+    ? model.scenario[param]
     : Math.max(
         0,
         ...model.modes
@@ -410,7 +411,7 @@ const limitOf = (model: CoreModel, measure: Measure) => {
 function startOf(model: CoreModel, measure: Measure) {
   const effect = measure.effects[0];
   if (effect.op === "reduce" || effect.op === "subtract") return 0;
-  if (effect.param === "overhead") return model.scenario.overhead;
+  if (isScenarioParam(effect.param)) return model.scenario[effect.param];
   const param = effect.param,
     values = model.modes
       .filter((mode) => measure.modeIds.includes(mode.id))
@@ -524,12 +525,11 @@ export function effectSweep(
     effect = measure?.effects[effectIndex];
   if (!measure || !effect) return null;
   const { param, op } = effect,
-    values =
-      param === "overhead"
-        ? [model.scenario.overhead]
-        : model.modes
-            .filter((mode) => measure.modeIds.includes(mode.id))
-            .map((mode) => readParam(mode, param)),
+    values = isScenarioParam(param)
+      ? [model.scenario[param]]
+      : model.modes
+          .filter((mode) => measure.modeIds.includes(mode.id))
+          .map((mode) => readParam(mode, param)),
     start =
       op !== "set" || !values.length
         ? op === "set"
@@ -618,7 +618,7 @@ export function priorityPath(
   only?: ReadonlySet<string>,
   /**
    * gain：所有措施放在一起，每一步取提升最大的；
-   * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR），各自内部仍按提升大小。
+   * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR），最后排容错组网（减少冗余预留），各自内部仍按提升大小。
    */
   order: PathOrder = "gain",
   /**
@@ -634,8 +634,8 @@ export function priorityPath(
     pool = model.measures.filter((m) => (only ? only.has(m.id) : !isHeld(m))),
     stages: MeasureLayer[][] =
       order === "layer"
-        ? [["component"], ["system"]]
-        : [["component", "system"]];
+        ? [["component"], ["system"], ["tolerant"]]
+        : [["component", "system", "tolerant"]];
   let current = base,
     stage = 0;
   while (steps.length < limit && stage < stages.length) {
@@ -1032,12 +1032,11 @@ function effectRange(model: CoreModel, measure: Measure, index: number) {
   const effect = measure.effects[index];
   if (!effect || effect.op === "add") return null;
   const { param, op } = effect,
-    values =
-      param === "overhead"
-        ? [model.scenario.overhead]
-        : model.modes
-            .filter((mode) => measure.modeIds.includes(mode.id))
-            .map((mode) => readParam(mode, param)),
+    values = isScenarioParam(param)
+      ? [model.scenario[param]]
+      : model.modes
+          .filter((mode) => measure.modeIds.includes(mode.id))
+          .map((mode) => readParam(mode, param)),
     start =
       op !== "set"
         ? 0

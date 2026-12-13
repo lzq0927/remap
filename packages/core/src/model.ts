@@ -223,9 +223,15 @@ const baseParams = [
   "reworkHours",
   "impact",
   "overhead",
+  "reserve",
 ] as const;
 type BaseParam = (typeof baseParams)[number];
-/** 措施可以改变的参数：故障模式的基本参数、各恢复级别的参数，以及公共开销。 */
+/** 属于整个场景、不属于某个故障模式的参数：公共开销、冗余预留。 */
+export const scenarioParams = ["overhead", "reserve"] as const;
+export type ScenarioParam = (typeof scenarioParams)[number];
+export const isScenarioParam = (param: string): param is ScenarioParam =>
+  (scenarioParams as readonly string[]).includes(param);
+/** 措施可以改变的参数：故障模式的基本参数、各恢复级别的参数，以及公共开销和冗余预留。 */
 export const measureParams = [
   ...baseParams,
   ...recoveryLevels.flatMap((level) =>
@@ -241,6 +247,7 @@ const baseParamNames: Record<BaseParam, string> = {
   reworkHours: "回滚重算",
   impact: "影响系数",
   overhead: "公共开销",
+  reserve: "冗余预留",
 };
 export const measureParamNames = Object.fromEntries(
   measureParams.map((param) => {
@@ -263,14 +270,15 @@ export const isRatioParam = (param: MeasureParam) =>
   param === "coverage" ||
   param === "impact" ||
   param === "overhead" ||
+  param === "reserve" ||
   fieldOf(param) === "success" ||
   fieldOf(param) === "impact";
-/** 读取故障模式的某个参数（overhead 不属于故障模式）。 */
+/** 读取故障模式的某个参数（公共开销和冗余预留不属于故障模式）。 */
 export function readParam(mode: FaultModeShape, param: MeasureParam): number {
   const [level, field] = param.split(".") as [RecoveryLevel, LevelField];
   return field
     ? mode.ladder[level][field]
-    : (mode[param as Exclude<BaseParam, "overhead">] as number);
+    : (mode[param as Exclude<BaseParam, ScenarioParam>] as number);
 }
 type FaultModeShape = {
   fit: number;
@@ -298,10 +306,7 @@ export const effectSchema = z
   })
   .strict()
   .superRefine((effect, ctx) => {
-    if (
-      effect.op === "subtract" &&
-      (isRatioParam(effect.param) || effect.param === "overhead")
-    )
+    if (effect.op === "subtract" && isRatioParam(effect.param))
       ctx.addIssue({
         code: "custom",
         path: ["op"],
@@ -318,8 +323,9 @@ export const effectSchema = z
 /**
  * 措施分层。按措施改变“可用度公式里的哪一项”归类，一项措施只属于一类：
  * - 组件级高可用（prevent）：让故障少发生，改故障率；
- * - 系统级可靠性机制：故障发生后让损失更小，沿恢复链分为
- *   检测（detect）、隔离与弹性（contain）、恢复（recover）、检查点（checkpoint）。
+ * - 系统级高可用机制：故障发生后让损失更小，沿恢复链分为
+ *   检测（detect）、隔离与弹性（contain）、恢复（recover）、检查点（checkpoint）；
+ * - 容错组网（tolerate）：缩小降级调度的颗粒度，减少为容错预留的冗余算力，改冗余预留。
  */
 export const measureCategories = [
   "prevent",
@@ -327,6 +333,7 @@ export const measureCategories = [
   "contain",
   "recover",
   "checkpoint",
+  "tolerate",
 ] as const;
 export type MeasureCategory = (typeof measureCategories)[number];
 export const measureCategoryNames: Record<MeasureCategory, string> = {
@@ -335,17 +342,25 @@ export const measureCategoryNames: Record<MeasureCategory, string> = {
   contain: "隔离与弹性",
   recover: "恢复",
   checkpoint: "检查点",
+  tolerate: "减少冗余预留",
 };
-export type MeasureLayer = "component" | "system";
+export const measureLayers = ["component", "system", "tolerant"] as const;
+export type MeasureLayer = (typeof measureLayers)[number];
 export const layerOf = (category: MeasureCategory): MeasureLayer =>
-  category === "prevent" ? "component" : "system";
+  category === "prevent"
+    ? "component"
+    : category === "tolerate"
+      ? "tolerant"
+      : "system";
 export const measureLayerNames: Record<MeasureLayer, string> = {
   component: "组件级高可用",
-  system: "系统级可靠性机制",
+  system: "系统级高可用机制",
+  tolerant: "容错组网",
 };
 /** 按措施改变的第一个参数推断它的类别。 */
 export function categoryOfParam(param: MeasureParam): MeasureCategory {
   if (param === "fit") return "prevent";
+  if (param === "reserve") return "tolerate";
   if (
     param === "coverage" ||
     param === "detectHours" ||
@@ -474,6 +489,12 @@ export const coreModelSchema = z
           .default([]),
         /** 与故障无关的固定开销占比（检查点保存、在线检测等）。 */
         overhead: z.number().finite().min(0).max(0.5),
+        /**
+         * 冗余预留占比：为了在部件故障后还能降级调度而留出、不计入有效产出的算力，
+         * 等于降级调度的颗粒度 ÷ 调度域的规模（如 128 卡 ÷ 1024 卡）。
+         * 有效产出占比 A = (1 − 冗余预留)(1 − 公共开销) / (1 + ρ)。
+         */
+        reserve: z.number().finite().min(0).max(0.9).default(0),
         /** 窗口达标比例要求：仿真窗口中达到目标的最低比例。 */
         passRatio: probability,
       })
@@ -532,7 +553,7 @@ export const coreModelSchema = z
       });
       if (
         !measure.modeIds.length &&
-        measure.effects.some((effect) => effect.param !== "overhead")
+        measure.effects.some((effect) => !isScenarioParam(effect.param))
       )
         ctx.addIssue({
           code: "custom",

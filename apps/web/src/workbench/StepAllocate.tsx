@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   allocate,
+  budgetOverhead,
   allocationMethodInfo,
   allocationMethods,
   consequenceRareLimit,
@@ -42,7 +43,14 @@ export default function StepAllocate() {
     info = allocationMethodInfo[method],
     { hours: window, target } = model.scenario,
     // 有域级要求时，公共开销取要求里的固定预算
-    overhead = model.requirements?.overheadBudget ?? model.scenario.overhead;
+    overhead = model.requirements?.overheadBudget ?? model.scenario.overhead,
+    // 与故障无关的固定损耗合计：公共开销，加上按方案做完后的冗余预留
+    fixed = budgetOverhead(model),
+    reserve = model.requirements ? 0 : analysis.design.system.reserve,
+    reserveHours =
+      fixed > 0
+        ? (allocation.overheadLossHours * reserve * (1 - overhead)) / fixed
+        : 0;
   const comparison = useMemo(
     () =>
       (["agree", "arinc", "equal", "min-effort"] as const).map((id) => ({
@@ -117,11 +125,25 @@ export default function StepAllocate() {
                     }
                   />
                 </dt>
-                <dd>{hours(allocation.overheadLossHours)}</dd>
+                <dd>{hours(allocation.overheadLossHours - reserveHours)}</dd>
               </div>
+              {reserve > 0 && (
+                <div>
+                  <dt>冗余预留（按方案 {percent(reserve)}）</dt>
+                  <dd>{hours(reserveHours)}</dd>
+                </div>
+              )}
             </dl>
             <p className="rw-hint">
               公共开销是与故障无关的固定损耗，例如保存检查点占用的时间。它先从预算中扣除，不参与分配。
+              {reserve > 0 &&
+                ` 冗余预留是为降级调度留出的算力（降级调度的颗粒度 ÷ 调度域规模），同样先扣除；这里按第三步方案做完后的 ${percent(reserve)} 扣` +
+                  (model.scenario.reserve > reserve
+                    ? `，现状是 ${percent(model.scenario.reserve)}` +
+                      (model.scenario.reserve > 1 - target
+                        ? `，已经超过目标允许的总损失 ${percent(1 - target)}，不缩小颗粒度这个目标无法分配。`
+                        : "。")
+                    : "。")}
             </p>
             {!allocation.feasible && (
               <p className="rw-alert is-bad" role="alert">
@@ -559,13 +581,17 @@ export default function StepAllocate() {
                   单次等效损失”之和，对模块可以直接相加。
                 </p>
                 <Formula>
-                  A = (1 − 公共开销) / (1 + ρ)，ρ = Σᵢ λᵢ · MTTRᵢ
+                  A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)，ρ = Σᵢ λᵢ ·
+                  MTTRᵢ
                 </Formula>
               </li>
               <li>
                 <p>
-                  由目标反推系统允许的总损失负荷：ρ* = (1 − {percent(overhead)})
-                  / {percent(target)} − 1 = {allocation.load.toFixed(4)}。
+                  由目标反推系统允许的总损失负荷：ρ* = (1 − {percent(fixed)}) /{" "}
+                  {percent(target)} − 1 = {allocation.load.toFixed(4)}
+                  {reserve > 0 &&
+                    `（${percent(fixed)} 是冗余预留 ${percent(reserve)} 与公共开销 ${percent(overhead)} 合在一起）`}
+                  。
                   {allocation.pinnedLoad > 0 &&
                     `单独指定目标的模块先占用 ${allocation.pinnedLoad.toFixed(5)}，余下 ${allocation.freeLoad.toFixed(4)} 分给其余模块。`}
                 </p>

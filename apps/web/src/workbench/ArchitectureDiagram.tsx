@@ -1216,10 +1216,14 @@ export default function ArchitectureDiagram({
             <g role="group" aria-label="公共开销">
               <Box x={434} y={856} w={410} h={100} dashed />
               <T x={450} y={880} size={14} weight={650}>
-                公共开销 · 保存检查点与在线检测
+                {system.reserve > 0
+                  ? "冗余预留与公共开销 · 降级调度预留、保存检查点、在线检测"
+                  : "公共开销 · 保存检查点与在线检测"}
               </T>
               <T x={450} y={906} fill={muted}>
                 与故障无关，占运行时间 {percent(system.overhead)}
+                {system.reserve > 0 &&
+                  `（其中冗余预留 ${percent(system.reserve)}）`}
               </T>
               <text x={450} y={936} fontSize={15} fontWeight={700} fill={ink}>
                 {hours(system.overheadLossHours)}

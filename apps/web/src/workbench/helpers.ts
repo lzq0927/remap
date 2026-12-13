@@ -1,5 +1,6 @@
 import {
   isRatioParam,
+  isScenarioParam,
   makeLadder,
   measureParamNames,
   readParam,
@@ -31,7 +32,7 @@ export function dropModes(draft: CoreModel, ids: Set<string>) {
     .filter(
       (measure) =>
         measure.modeIds.length > 0 ||
-        measure.effects.every((effect) => effect.param === "overhead"),
+        measure.effects.every((effect) => isScenarioParam(effect.param)),
     );
 }
 
@@ -74,7 +75,7 @@ export function baseValue(
   measure: Measure,
   param: MeasureParam,
 ) {
-  if (param === "overhead") return model.scenario.overhead;
+  if (isScenarioParam(param)) return model.scenario[param];
   const values = model.modes
     .filter((mode) => measure.modeIds.includes(mode.id))
     .map((mode) => readParam(mode, param));
@@ -83,15 +84,15 @@ export function baseValue(
     : null;
 }
 
-/** 改写现状参数：把一组故障模式的某个参数（或公共开销）设为新值。 */
+/** 改写现状参数：把一组故障模式的某个参数（或公共开销、冗余预留）设为新值。 */
 export function writeBase(
   draft: CoreModel,
   modeIds: string[],
   param: MeasureParam,
   value: number,
 ) {
-  if (param === "overhead") {
-    draft.scenario.overhead = value;
+  if (isScenarioParam(param)) {
+    draft.scenario[param] = value;
     return;
   }
   const [level, field] = param.split(".") as [
@@ -118,7 +119,10 @@ export const effectText = (effect: MeasureEffect) =>
 
 /** 措施作用范围的简短说明。 */
 export function targetText(model: CoreModel, measure: Measure) {
-  if (!measure.modeIds.length) return "公共开销";
+  if (!measure.modeIds.length)
+    return measure.effects.every((e) => e.param === "reserve")
+      ? "冗余预留（降级调度的颗粒度 ÷ 调度域规模）"
+      : "公共开销";
   if (measure.modeIds.length === model.modes.length) return "全部故障模式";
   const modules = [
     ...new Set(

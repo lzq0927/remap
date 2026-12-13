@@ -341,7 +341,11 @@ export default function StepVerify() {
                     </tr>
                   ))}
                   <tr className="rw-row-muted">
-                    <td>公共开销</td>
+                    <td>
+                      {analysis.design.system.reserve > 0
+                        ? "冗余预留与公共开销"
+                        : "公共开销"}
+                    </td>
                     <td className="is-num">
                       {hours(result.design.overheadLossHours)}
                     </td>

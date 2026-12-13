@@ -1,4 +1,9 @@
-import { recoveryLevels, type CoreModel, type FaultMode } from "./model";
+import {
+  isScenarioParam,
+  recoveryLevels,
+  type CoreModel,
+  type FaultMode,
+} from "./model";
 import {
   applyMeasures,
   assess,
@@ -83,12 +88,12 @@ export function domainModel(
   const selected = new Set(moduleIds);
   return {
     ...model,
-    scenario: { ...model.scenario, overhead: 0, target },
+    scenario: { ...model.scenario, overhead: 0, reserve: 0, target },
     modules: model.modules.filter((m) => selected.has(m.id)),
     modes: model.modes.filter((m) => selected.has(m.moduleId)),
     measures: model.measures.map((m) => ({
       ...m,
-      effects: m.effects.filter((e) => e.param !== "overhead"),
+      effects: m.effects.filter((e) => !isScenarioParam(e.param)),
     })),
     requirements: undefined,
   };

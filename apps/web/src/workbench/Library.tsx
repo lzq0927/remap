@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import {
   coreModelSchema,
+  isScenarioParam,
   defaultMeasures,
   diagramSlotNames,
   diagramSlots,
@@ -23,6 +24,7 @@ import {
   measureCategories,
   measureCategoryNames,
   measureLayerNames,
+  measureLayers,
   type EvidenceState,
   type FaultKind,
   type FaultMode,
@@ -442,7 +444,7 @@ function MeasureLibrary() {
       .filter(
         (m) =>
           m.modeIds.length > 0 ||
-          m.effects.every((e) => e.param === "overhead"),
+          m.effects.every((e) => isScenarioParam(e.param)),
       );
   const rows = model.measures.filter(
       (m) => filter === "all" || layerOf(m.category) === filter,
@@ -485,6 +487,7 @@ function MeasureLibrary() {
             ["all", "全部"],
             ["component", measureLayerNames.component],
             ["system", measureLayerNames.system],
+            ["tolerant", measureLayerNames.tolerant],
           ] as const
         ).map(([id, name]) => (
           <button
@@ -552,7 +555,7 @@ function MeasureLibrary() {
                         })
                       }
                     >
-                      {(["component", "system"] as const).map((layer) => (
+                      {measureLayers.map((layer) => (
                         <optgroup key={layer} label={measureLayerNames[layer]}>
                           {measureCategories
                             .filter((c) => layerOf(c) === layer)

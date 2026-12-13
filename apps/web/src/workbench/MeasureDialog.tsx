@@ -4,10 +4,12 @@ import {
   evidenceStateNames,
   evidenceStates,
   faultKindNames,
+  isScenarioParam,
   layerOf,
   measureCategories,
   measureCategoryNames,
   measureLayerNames,
+  measureLayers,
   measureParamNames,
   measureParams,
   recoveryLevelNames,
@@ -39,7 +41,7 @@ const defaultValue = (param: MeasureParam, op: MeasureEffect["op"]) =>
             ? 0.95
             : param === "impact" || param.endsWith(".impact")
               ? 0.1
-              : param === "overhead"
+              : param === "overhead" || param === "reserve"
                 ? 0.01
                 : 60 / 3600;
 /** 各类措施新建时的默认参数变化。 */
@@ -52,6 +54,7 @@ const starter: Record<MeasureCategory, MeasureEffect[]> = {
     { param: "elastic.hours", op: "set", value: 60 / 3600 },
   ],
   checkpoint: [{ param: "reworkHours", op: "set", value: 30 / 3600 }],
+  tolerate: [{ param: "reserve", op: "set", value: 8 / 1024 }],
 };
 const blank = (category: MeasureCategory): Measure => ({
   id: newId("measure"),
@@ -91,7 +94,7 @@ export default function MeasureDialog({
           i === index ? { ...effect, ...change } : effect,
         ),
       });
-  const needsModes = draft.effects.some((e) => e.param !== "overhead"),
+  const needsModes = draft.effects.some((e) => !isScenarioParam(e.param)),
     valid =
       draft.name.trim().length > 0 && (!needsModes || draft.modeIds.length > 0);
   const toggle = (ids: string[], on: boolean) =>
@@ -154,7 +157,7 @@ export default function MeasureDialog({
               patch({ category: e.target.value as MeasureCategory })
             }
           >
-            {(["component", "system"] as const).map((layer) => (
+            {measureLayers.map((layer) => (
               <optgroup key={layer} label={measureLayerNames[layer]}>
                 {measureCategories
                   .filter((c) => layerOf(c) === layer)
@@ -182,7 +185,7 @@ export default function MeasureDialog({
         </label>
       </div>
       <p className="rw-hint rw-dialog-hint">
-        类别决定措施归在哪一层：降低失效率属于组件级高可用，检测、恢复、隔离与弹性、检查点属于系统级可靠性机制。适用比例：所作用的故障中，这项措施实际适用并成功的比例，参数按此比例在现值与目标值之间折算。
+        类别决定措施归在哪一层：降低失效率属于组件级高可用，检测、恢复、隔离与弹性、检查点属于系统级高可用机制，缩小降级调度颗粒度、减少冗余预留属于容错组网。适用比例：所作用的故障中，这项措施实际适用并成功的比例，参数按此比例在现值与目标值之间折算。
       </p>
 
       <h3 className="rw-dialog-title">参数变化</h3>

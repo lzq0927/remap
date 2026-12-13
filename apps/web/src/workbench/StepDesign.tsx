@@ -2,6 +2,7 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   Lightbulb,
+  Network,
   Pencil,
   Plus,
   Timer,
@@ -23,6 +24,7 @@ import {
   loadByStage,
   measureCategoryNames,
   measureLayerNames,
+  measureLayers,
   measureParamNames,
   minimumDegrees,
   priorityPath,
@@ -80,14 +82,14 @@ import {
   type Tone,
 } from "./ui";
 
-const layers: MeasureLayer[] = ["component", "system"];
+const layers: readonly MeasureLayer[] = measureLayers;
 const layerInfo: Record<
   MeasureLayer,
   {
     goal: string;
     hint: string;
     icon: typeof Timer;
-    tone: "mtbf" | "mttr";
+    tone: "mtbf" | "mttr" | "reserve";
     categories: MeasureCategory[];
   }
 > = {
@@ -105,6 +107,13 @@ const layerInfo: Record<
     tone: "mttr",
     categories: ["detect", "recover", "contain", "checkpoint"],
   },
+  tolerant: {
+    goal: "减少冗余预留",
+    hint: "坏一张卡要把它所在的一组卡整组调度出去，为此要预留冗余算力：预留占比 = 降级调度的颗粒度 ÷ 调度域规模。容错组网把颗粒度做小，预留的算力就能还给任务。它不改故障频次，也不改单次损失，改的是可用度公式里“1 − 冗余预留”这一项。",
+    icon: Network,
+    tone: "reserve",
+    categories: ["tolerate"],
+  },
 };
 const categoryHints: Record<MeasureCategory, string> = {
   prevent: "按器件降低失效率",
@@ -112,6 +121,7 @@ const categoryHints: Record<MeasureCategory, string> = {
   recover: "就地恢复、进程重调度、CKPT 回滚、人工恢复，粒度从小到大",
   contain: "只恢复故障域，其余部分继续运行",
   checkpoint: "缩短回滚重算，降低保存开销",
+  tolerate: "缩小降级调度的颗粒度，少预留冗余算力",
 };
 const layerTone = (category: MeasureCategory) =>
   layerInfo[layerOf(category)].tone;
@@ -601,12 +611,17 @@ export default function StepDesign() {
             <li>
               <p>
                 <strong>措施为什么这样分层。</strong>
-                每周损失 = 故障频次 × 单次等效损失，所以措施只有两个着力点。
+                每周损失 = 故障频次 ×
+                单次等效损失，所以减少故障损失的措施只有两个着力点。
                 <b>组件级高可用</b>
                 作用在第一个因子上：降低器件失效率，对所有后续环节都等比例受益，但只对它针对的器件有效。
-                <b>系统级可靠性机制</b>
+                <b>系统级高可用机制</b>
                 作用在第二个因子上，按恢复链的先后分为四类：检测（多快、多全地发现）、恢复（就地恢复、进程重调度、CKPT
                 回滚、人工恢复）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
+                <b>容错组网</b>
+                不在这两个因子里：它减少的是为降级调度预留的冗余算力（降级调度的颗粒度
+                ÷ 调度域规模），这部分和故障次数无关，在可用度公式里是单独的一项
+                A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)。
               </p>
             </li>
             <li>
@@ -732,6 +747,8 @@ function BenefitSection() {
           组件级
           <span className="rw-key is-mttr" />
           系统级
+          <span className="rw-key is-reserve" />
+          容错组网
           <span className="rw-key is-headroom" />
           做到极限还能多拿
         </span>
@@ -868,10 +885,29 @@ function BenefitSection() {
 }
 
 /** 组合收益路径：扣除相互重叠后，按收益从大到小逐项叠加，画成瀑布。 */
+type StageState = ReturnType<typeof assess>["system"];
+// 每一段动的是哪个量
+const stageLever: Record<MeasureLayer, string> = {
+  component: "升 MTBF",
+  system: "降 MTTR",
+  tolerant: "减少冗余预留",
+};
+// 每一段改的是哪个量：组件级看 MTBF，系统级看单次等效损失，容错组网看冗余预留
+const stageChange = (segment: {
+  layer: MeasureLayer;
+  from: StageState;
+  to: StageState;
+}) =>
+  segment.layer === "component"
+    ? `MTBF ${duration(segment.from.mtbfHours)} → ${duration(segment.to.mtbfHours)}`
+    : segment.layer === "system"
+      ? `单次等效损失 ${duration(segment.from.mttrHours)} → ${duration(segment.to.mttrHours)}`
+      : `冗余预留 ${percent(segment.from.reserve)} → ${percent(segment.to.reserve)}`;
+
 function PathSection() {
   const { model, analysis, update } = useWorkbench(),
     tooltip = useTooltip(),
-    // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR）
+    // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR），最后是容错组网（减少冗余预留）
     [order, setOrder] = useState<PathOrder>("layer");
   // 只排已启用的措施，和上面打开的机制一一对应；没有提升的也列出来
   const path = useMemo(
@@ -885,19 +921,24 @@ function PathSection() {
       ),
     [model, order],
   );
-  // 两段各自的起止：组件级措施做完时的 MTBF、单次损失和可用度，以及全部做完时的
+  // 三段各自的起止：按“组件级 → 系统级 → 容错组网”累计，每段做完时的 MTBF、单次损失、冗余预留和可用度
   const stages = useMemo(() => {
     const state = (ids: string[]) =>
-        assess(model, applyMeasures(model, new Set(ids))).system,
-      component = path.steps
-        .filter((s) => layerOf(s.category) === "component")
+      assess(model, applyMeasures(model, new Set(ids))).system;
+    const base = state([]),
+      done: string[] = [];
+    let from = base;
+    const segments = measureLayers.map((layer) => {
+      const ids = path.steps
+        .filter((s) => layerOf(s.category) === layer)
         .map((s) => s.id);
-    return {
-      base: state([]),
-      component: state(component),
-      all: state(path.steps.map((s) => s.id)),
-      componentCount: component.length,
-    };
+      done.push(...ids);
+      const to = ids.length ? state([...done]) : from,
+        segment = { layer, count: ids.length, from, to };
+      from = to;
+      return segment;
+    });
+    return { base, all: from, segments: segments.filter((s) => s.count) };
   }, [model, path]);
   const target = model.scenario.target,
     reached = path.reachedAt,
@@ -905,8 +946,11 @@ function PathSection() {
   if (!count) return null;
   const last = path.steps[count - 1],
     staged = order === "layer",
-    top = path.steps.slice(0, Math.min(3, count)),
-    topGain = top[top.length - 1].availability - path.base,
+    // 按提升大小排时看前三步；分段排时前三步只是组件级的，改看提升最大的三步
+    top = staged
+      ? [...path.steps].sort((a, b) => b.gain - a.gain).slice(0, 3)
+      : path.steps.slice(0, Math.min(3, count)),
+    topGain = top.reduce((sum, s) => sum + s.gain, 0),
     total = last.availability - path.base,
     shares = new Map(
       analysis.contributions.items.map((c) => [c.id, c] as const),
@@ -950,7 +994,7 @@ function PathSection() {
         <div className="rw-tabs" role="tablist" aria-label="排列顺序">
           {(
             [
-              ["layer", "先组件级，后系统级"],
+              ["layer", "组件级 → 系统级 → 容错组网"],
               ["gain", "按提升大小"],
             ] as const
           ).map(([id, name]) => (
@@ -973,17 +1017,20 @@ function PathSection() {
       </div>
       {staged && (
         <p className="rw-lead">
-          <b>先做组件级措施（升 MTBF）</b>：{stages.componentCount} 项把 MTBF 从{" "}
-          {duration(stages.base.mtbfHours)} 提到{" "}
-          <b>{duration(stages.component.mtbfHours)}</b>，可用度{" "}
-          {percent(stages.base.availability)} →{" "}
-          <b>{percent(stages.component.availability)}</b>（
-          {points(stages.component.availability - stages.base.availability)}）。
-          <b>再做系统级措施（降 MTTR）</b>：{count - stages.componentCount}{" "}
-          项把单次等效损失从 {duration(stages.component.mttrHours)} 缩到{" "}
-          <b>{duration(stages.all.mttrHours)}</b>，可用度到{" "}
-          <b>{percent(stages.all.availability)}</b>（
-          {points(stages.all.availability - stages.component.availability)}）。
+          从现状 <b>{percent(stages.base.availability)}</b> 出发，分{" "}
+          {stages.segments.length} 段做：
+          {stages.segments.map((segment, index) => (
+            <Fragment key={segment.layer}>
+              {index > 0 && "；"}
+              <b>{measureLayerNames[segment.layer]}</b> {segment.count} 项，
+              {stageChange(segment)}，可用度{" "}
+              <b>
+                {points(segment.to.availability - segment.from.availability)}
+              </b>{" "}
+              到 <b>{percent(segment.to.availability)}</b>
+            </Fragment>
+          ))}
+          。
         </p>
       )}
       <p className="rw-lead">
@@ -992,10 +1039,11 @@ function PathSection() {
         {staged
           ? "每一段内每一步加入“在已选措施基础上提升最大”的一项。"
           : "每一步加入“在已选措施基础上提升最大”的一项。"}
-        前 {top.length} 项（
-        {top.map((s) => s.name).join("、")}）合计 <b>{points(topGain)}</b>
+        {staged ? "这个顺序下提升最大的" : "前"} {top.length}{" "}
+        {staged ? "步" : "项"}（{top.map((s) => s.name).join("、")}）合计{" "}
+        <b>{points(topGain)}</b>
         ，占这组措施全部提升的 {percent(topGain / Math.max(total, 1e-9), 0)}
-        ——这几项是必须做的。
+        {staged ? "。" : "——这几项是必须做的。"}
         {reached === null ? (
           <>
             {" "}
@@ -1065,45 +1113,30 @@ function PathSection() {
             after = reached !== null && index >= reached,
             shifted =
               step.partner && Math.abs(step.gain - step.standalone) >= 0.005;
-          // 分两段时，在每一段的第一项前面加一行小计
+          // 分段时，在每一段的第一项前面加一行小计
           const layer = layerOf(step.category),
             opens =
               staged &&
               (index === 0 ||
-                layerOf(path.steps[index - 1].category) !== layer);
+                layerOf(path.steps[index - 1].category) !== layer),
+            segmentIndex = stages.segments.findIndex((s) => s.layer === layer),
+            segment = stages.segments[segmentIndex];
           return (
             <Fragment key={step.id}>
-              {opens && (
+              {opens && segment && (
                 <div className="rw-path-row is-stage" role="row">
                   <span role="cell">
-                    {layer === "component" ? (
-                      <>
-                        <b>第一段 · 组件级高可用（升 MTBF）</b>　MTBF{" "}
-                        {duration(stages.base.mtbfHours)} →{" "}
-                        {duration(stages.component.mtbfHours)}，可用度{" "}
-                        {percent(stages.base.availability)} →{" "}
-                        {percent(stages.component.availability)}（
-                        {points(
-                          stages.component.availability -
-                            stages.base.availability,
-                        )}
-                        ）
-                      </>
-                    ) : (
-                      <>
-                        <b>第二段 · 系统级可靠性机制（降 MTTR）</b>
-                        　单次等效损失 {duration(
-                          stages.component.mttrHours,
-                        )} → {duration(stages.all.mttrHours)}，可用度{" "}
-                        {percent(stages.component.availability)} →{" "}
-                        {percent(stages.all.availability)}（
-                        {points(
-                          stages.all.availability -
-                            stages.component.availability,
-                        )}
-                        ）
-                      </>
+                    <b>
+                      第{"一二三"[segmentIndex]}段 · {measureLayerNames[layer]}
+                      （{stageLever[layer]}）
+                    </b>
+                    　{stageChange(segment)}，可用度{" "}
+                    {percent(segment.from.availability)} →{" "}
+                    {percent(segment.to.availability)}（
+                    {points(
+                      segment.to.availability - segment.from.availability,
                     )}
+                    ）
                   </span>
                 </div>
               )}
@@ -1117,9 +1150,10 @@ function PathSection() {
                 <span role="rowheader" className="rw-path-name">
                   <b>{step.name}</b>
                   <small>
-                    {layerOf(step.category) === "component"
+                    {layer === "component"
                       ? "组件级"
-                      : "系统级 · " + measureCategoryNames[step.category]}
+                      : (layer === "system" ? "系统级 · " : "容错组网 · ") +
+                        measureCategoryNames[step.category]}
                   </small>
                   {flat && (
                     <small className="rw-path-note">
@@ -1446,6 +1480,7 @@ function InteractionSection() {
         ["recover", "恢复"],
         ["contain", "隔离与弹性"],
         ["checkpoint", "检查点"],
+        ["tolerate", "减少冗余预留（容错组网）"],
       ] as const
     )
       .map(([category, name]) => {
@@ -2248,7 +2283,7 @@ function ParamField({
       value={value}
       factor={100}
       min={0}
-      max={param === "overhead" ? 0.5 : 1}
+      max={param === "overhead" ? 0.5 : param === "reserve" ? 0.9 : 1}
       digits={3}
       suffix="%"
       width={100}
@@ -2954,6 +2989,8 @@ function ContributionChart({ items }: { items: MeasureContribution[] }) {
         {measureLayerNames.component}
         <span className="rw-key is-mttr" />
         {measureLayerNames.system}
+        <span className="rw-key is-reserve" />
+        {measureLayerNames.tolerant}
       </div>
       <ul>
         {sorted.map((item) => {

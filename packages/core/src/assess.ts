@@ -1,6 +1,7 @@
 import {
   higherIsBetter,
   isRatioParam,
+  isScenarioParam,
   measureParams,
   readParam,
   recoveryLevelNames,
@@ -14,13 +15,23 @@ import {
   type MeasureEffect,
   type MeasureParam,
   type RecoveryLevel,
+  type ScenarioParam,
 } from "./model";
 
-/** 措施生效后的参数集：故障模式与公共开销。 */
+/** 措施生效后的参数集：故障模式、公共开销与冗余预留。 */
 export interface ResolvedParameters {
   modes: FaultMode[];
+  /**
+   * 与故障无关的全部损耗占比：公共开销与冗余预留合在一起，1 − (1 − 公共开销)(1 − 冗余预留)。
+   * 可用度公式里用的是这一项。
+   */
   overhead: number;
+  /** 其中的冗余预留占比；没有这一项的旧结果按 0 计。 */
+  reserve?: number;
 }
+/** 公共开销与冗余预留合成一个“与故障无关的损耗占比”。 */
+export const combineOverhead = (overhead: number, reserve: number) =>
+  reserve ? 1 - (1 - overhead) * (1 - reserve) : overhead;
 
 const bounded = (param: MeasureParam, value: number) =>
   isRatioParam(param) ? Math.min(1, Math.max(0, value)) : Math.max(0, value);
@@ -31,9 +42,10 @@ type Change = {
   value: number;
   share: number;
 };
-/** 属于故障模式的可变参数（公共开销单独处理）。 */
+/** 属于故障模式的可变参数（公共开销和冗余预留单独处理）。 */
 const modeParams = measureParams.filter(
-  (param): param is Exclude<MeasureParam, "overhead"> => param !== "overhead",
+  (param): param is Exclude<MeasureParam, ScenarioParam> =>
+    !isScenarioParam(param),
 );
 const writeParam = (mode: FaultMode, param: MeasureParam, value: number) => {
   const [level, field] = param.split(".") as [RecoveryLevel, LevelField];
@@ -72,7 +84,8 @@ export const unitCount = (module: CoreModule | undefined, cards: number) =>
 function indexChanges(model: CoreModel) {
   const position = new Map(model.modes.map((mode, i) => [mode.id, i]));
   const perMode: Change[][][] = model.modes.map(() => modeParams.map(() => [])),
-    overhead: Change[] = [];
+    overhead: Change[] = [],
+    reserve: Change[] = [];
   for (const measure of model.measures)
     for (const effect of measure.effects) {
       const change: Change = {
@@ -82,6 +95,7 @@ function indexChanges(model: CoreModel) {
         share: measure.applicability,
       };
       if (effect.param === "overhead") overhead.push(change);
+      else if (effect.param === "reserve") reserve.push(change);
       else {
         const column = modeParams.indexOf(
           effect.param as (typeof modeParams)[number],
@@ -92,7 +106,7 @@ function indexChanges(model: CoreModel) {
         }
       }
     }
-  return { perMode, overhead };
+  return { perMode, overhead, reserve };
 }
 
 function resolveParam(
@@ -152,14 +166,19 @@ export function applyMeasures(
   model: CoreModel,
   enabled: ReadonlySet<string> = enabledSet(model),
 ): ResolvedParameters {
-  const { perMode, overhead } = indexChanges(model);
-  return {
-    overhead: resolveParam(
-      overhead,
+  const { perMode, overhead, reserve } = indexChanges(model),
+    reserved = resolveParam(
+      reserve,
       enabled,
-      "overhead",
-      model.scenario.overhead,
+      "reserve",
+      model.scenario.reserve,
+    );
+  return {
+    overhead: combineOverhead(
+      resolveParam(overhead, enabled, "overhead", model.scenario.overhead),
+      reserved,
     ),
+    reserve: reserved,
     modes: model.modes.map((mode, row) => {
       const next = cloneMode(mode);
       modeParams.forEach((param, column) => {
@@ -194,7 +213,7 @@ export function applyMeasures(
  * 贡献分摊和方案搜索要对成千上万种措施组合求值，用它避免重复构造明细。
  */
 export function createEvaluator(model: CoreModel) {
-  const { perMode, overhead } = indexChanges(model),
+  const { perMode, overhead, reserve } = indexChanges(model),
     modules = new Map(model.modules.map((m) => [m.id, m])),
     scale = model.modes.map(
       (mode) =>
@@ -236,8 +255,10 @@ export function createEvaluator(model: CoreModel) {
       load += resolved.fit * scale[row] * lossPerEvent(resolved);
     }
     return (
-      (1 -
-        resolveParam(overhead, enabled, "overhead", model.scenario.overhead)) /
+      ((1 -
+        resolveParam(overhead, enabled, "overhead", model.scenario.overhead)) *
+        (1 -
+          resolveParam(reserve, enabled, "reserve", model.scenario.reserve))) /
       (1 + load)
     );
   };
@@ -569,7 +590,10 @@ export interface Assessment {
   system: {
     availability: number;
     load: number;
+    /** 与故障无关的全部损耗占比：公共开销与冗余预留合在一起。 */
     overhead: number;
+    /** 其中的冗余预留占比。 */
+    reserve: number;
     overheadLossHours: number;
     failureLossHours: number;
     lossHours: number;
@@ -608,7 +632,7 @@ export interface Assessment {
 /**
  * 串联可修系统的更新报酬模型。
  * 任务停机期间不产生新的故障，因此每运行 1 小时期望损失 ρ = Σ λᵢ·MTTRᵢ 小时，
- * 有效产出占比 A = (1 − 公共开销) / (1 + ρ)。
+ * 有效产出占比 A = (1 − 冗余预留)(1 − 公共开销) / (1 + ρ)；两项与故障无关的损耗合成 parameters.overhead。
  */
 export function assess(
   model: CoreModel,
@@ -693,6 +717,7 @@ export function assess(
       availability,
       load,
       overhead,
+      reserve: parameters.reserve ?? 0,
       overheadLossHours: overhead * uptime,
       failureLossHours: load * uptime,
       lossHours: hours * (1 - availability),

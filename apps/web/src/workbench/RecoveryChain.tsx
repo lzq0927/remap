@@ -1195,14 +1195,16 @@ export function ComputationTrace({
               "窗口里真正在运行的时间；其余是故障损失",
             ],
             [
-              "③ 公共开销",
+              system.reserve > 0 ? "③ 预留与开销" : "③ 公共开销",
               `${hours(model.scenario.hours / (1 + system.load))} × ${percent(system.overhead)} = ${hours(system.overheadLossHours)}`,
-              "运行时间里用于保存检查点等的固定损耗",
+              system.reserve > 0
+                ? `与故障无关的固定损耗：1 − (1 − 冗余预留 ${percent(system.reserve)}) × (1 − 公共开销) = ${percent(system.overhead)}`
+                : "运行时间里用于保存检查点等的固定损耗",
             ],
             [
               "④ 可用度",
               `A = (1 − ${percent(system.overhead)}) ÷ (1 + ${system.load.toFixed(4)}) = ${percent(system.availability)}`,
-              `窗口损失 ${hours(system.lossHours)} = 故障 ${hours(system.failureLossHours)} + 开销 ${hours(system.overheadLossHours)}`,
+              `窗口损失 ${hours(system.lossHours)} = 故障 ${hours(system.failureLossHours)} + ${system.reserve > 0 ? "预留与开销" : "开销"} ${hours(system.overheadLossHours)}`,
             ],
           ] as const
         ).map(([name, formula, note]) => (

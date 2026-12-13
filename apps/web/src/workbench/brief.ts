@@ -89,7 +89,7 @@ export interface Brief {
 }
 
 export const briefSize = { width: 13.333, height: 7.5 };
-/** 白底配色：蓝 = 组件级（降频次），橙 = 系统级（缩短单次损失），绿 = 目标与达标。 */
+/** 白底配色：蓝 = 组件级（降频次），橙 = 系统级（缩短单次损失），紫 = 容错组网（减少冗余预留），绿 = 目标与达标。 */
 export const briefColors = {
   ink: "101828",
   ink2: "475467",
@@ -99,6 +99,7 @@ export const briefColors = {
   accent: "1D5FD0",
   blue: "2A78D6",
   orange: "EB6834",
+  violet: "7A5AF8",
   green: "0E9F6E",
   greenSoft: "E7F6EC",
   grey: "B9BEC7",
@@ -387,12 +388,17 @@ function hbars(
   return { prims, bottom: y + rows.length * rowH };
 }
 
+const layerColors = { component: C.blue, system: C.orange, tolerant: C.violet };
 const layerColor = (measure: { category: Measure["category"] }) =>
-  layerOf(measure.category) === "component" ? C.blue : C.orange;
-const layerName = (measure: { category: Measure["category"] }) =>
-  layerOf(measure.category) === "component"
+  layerColors[layerOf(measure.category)];
+const layerName = (measure: { category: Measure["category"] }) => {
+  const layer = layerOf(measure.category);
+  return layer === "component"
     ? "组件级"
-    : "系统级·" + measureCategoryNames[measure.category];
+    : layer === "system"
+      ? "系统级·" + measureCategoryNames[measure.category]
+      : "容错组网";
+};
 const ratioText = (value: number) => Number((value * 100).toFixed(2)) + "%";
 const paramText = (
   param: Measure["effects"][number]["param"],
@@ -860,11 +866,12 @@ export function buildBrief(
     enabledIds = new Set(enabled.map((m) => m.id)),
     component = enabled.filter((m) => layerOf(m.category) === "component"),
     system = enabled.filter((m) => layerOf(m.category) === "system"),
+    tolerant = enabled.filter((m) => layerOf(m.category) === "tolerant"),
     share = new Map(contributions.items.map((c) => [c.id, c] as const)),
     byShare = [...enabled].sort(
       (a, b) => share.get(b.id)!.shapley - share.get(a.id)!.shapley,
     ),
-    // 先算组件级措施（升 MTBF），再算系统级措施（降 MTTR）：各段内部按提升大小逐项加入
+    // 先算组件级措施（升 MTBF），再算系统级措施（降 MTTR），最后是容错组网（减少冗余预留）：各段内部按提升大小逐项加入
     path = priorityPath(model, 30, enabledIds, "layer"),
     evaluateIds = createEvaluator(model),
     // 每项措施按这个顺序加入时带来的提升；在这组里没有提升的措施接在最后
@@ -885,15 +892,31 @@ export function buildBrief(
     })(),
     seqGain = (list: Measure[]) =>
       list.reduce((sum, m) => sum + (sequence.get(m.id) ?? 0), 0),
-    // 组件级措施做完时的状态：两段的分界
+    // 各段的分界：组件级措施做完时的状态，以及组件级、系统级都做完（还没做容错组网）时的状态
     afterComponent = assess(
       model,
       applyMeasures(model, new Set(component.map((m) => m.id))),
     ).system,
+    afterSystem = tolerant.length
+      ? assess(
+          model,
+          applyMeasures(
+            model,
+            new Set([...component, ...system].map((m) => m.id)),
+          ),
+        ).system
+      : after,
     stageGain = {
       component: afterComponent.availability - before.availability,
-      system: after.availability - afterComponent.availability,
+      system: afterSystem.availability - afterComponent.availability,
+      tolerant: after.availability - afterSystem.availability,
     },
+    // 标题里按段写提升：有容错组网时带上第三段
+    stageText =
+      `组件级 ${points(afterComponent.availability - before.availability)}，系统级 ${points(afterSystem.availability - afterComponent.availability)}` +
+      (tolerant.length
+        ? `，容错组网 ${points(after.availability - afterSystem.availability)}`
+        : ""),
     minimum = minimumDegrees(model, [...enabledIds]),
     potential = layerPotential(model),
     nameOf = (id: string) =>
@@ -1000,7 +1023,7 @@ export function buildBrief(
       },
       {
         head: "方案：",
-        text: `${enabled.length} 项措施（${measureLayerNames.component} ${component.length} 项、${measureLayerNames.system} ${system.length} 项），把可用度从 ${percent(before.availability)} 提到 ${percent(after.availability)}，${gapText}。`,
+        text: `${enabled.length} 项措施（${measureLayerNames.component} ${component.length} 项、${measureLayerNames.system} ${system.length} 项${tolerant.length ? `、${measureLayerNames.tolerant} ${tolerant.length} 项` : ""}），把可用度从 ${percent(before.availability)} 提到 ${percent(after.availability)}，${gapText}。`,
       },
       ...(component.length && system.length
         ? [
@@ -1010,7 +1033,15 @@ export function buildBrief(
             },
             {
               head: "再降 MTTR：",
-              text: `${measureLayerNames.system} ${system.length} 项把单次等效损失从 ${duration(afterComponent.mttrHours)} 缩到 ${duration(after.mttrHours)}，可用度到 ${percent(after.availability)}（${points(stageGain.system)}）。`,
+              text: `${measureLayerNames.system} ${system.length} 项把单次等效损失从 ${duration(afterComponent.mttrHours)} 缩到 ${duration(afterSystem.mttrHours)}，可用度到 ${percent(afterSystem.availability)}（${points(stageGain.system)}）。`,
+            },
+          ]
+        : []),
+      ...(tolerant.length
+        ? [
+            {
+              head: "减少冗余预留：",
+              text: `${measureLayerNames.tolerant}把冗余预留从 ${percent(afterSystem.reserve)} 降到 ${percent(after.reserve)}，可用度到 ${percent(after.availability)}（${points(stageGain.tolerant)}）。`,
             },
           ]
         : []),
@@ -2000,27 +2031,41 @@ export function buildBrief(
         );
       return prims;
     };
-    const half = (WIDTH - 0.3) / 2;
+    const columns = tolerant.length ? 3 : 2,
+      gap = 0.3,
+      colW = (WIDTH - gap * (columns - 1)) / columns;
     add(
-      `方案：${enabled.length} 项措施，先升 MTBF，再降 MTTR`,
-      `${measureLayerNames.component}让故障更少发生（提升 MTBF）；${measureLayerNames.system}让每次故障的损失更小（降低 MTTR）。右侧数字是按“先组件级、后系统级”的顺序逐项加入时，每一项带来的可用度提升，合计 ${points(totalGain)}。`,
+      tolerant.length
+        ? `方案：${enabled.length} 项措施，升 MTBF、降 MTTR、减少冗余预留`
+        : `方案：${enabled.length} 项措施，先升 MTBF，再降 MTTR`,
+      `${measureLayerNames.component}让故障更少发生（提升 MTBF）；${measureLayerNames.system}让每次故障的损失更小（降低 MTTR）${tolerant.length ? `；${measureLayerNames.tolerant}缩小降级调度的颗粒度，少预留冗余算力` : ""}。右侧数字是按“${tolerant.length ? "组件级 → 系统级 → 容错组网" : "先组件级、后系统级"}”的顺序逐项加入时，每一项带来的可用度提升，合计 ${points(totalGain)}。`,
       [
         ...column(
           LEFT,
-          half,
+          colW,
           measureLayerNames.component,
           "降低故障频次",
           C.blue,
           component,
         ),
         ...column(
-          LEFT + half + 0.3,
-          half,
+          LEFT + colW + gap,
+          colW,
           measureLayerNames.system,
           "缩短单次损失",
           C.orange,
           system,
         ),
+        ...(tolerant.length
+          ? column(
+              LEFT + (colW + gap) * 2,
+              colW,
+              measureLayerNames.tolerant,
+              "减少冗余预留",
+              C.violet,
+              tolerant,
+            )
+          : []),
       ],
     );
   }
@@ -2042,21 +2087,33 @@ export function buildBrief(
         },
         {
           name: `再做${measureLayerNames.system}（${system.length} 项）`,
-          value: after.availability,
+          value: afterSystem.availability,
           color: C.orange,
-          label: `${percent(after.availability)}（${points(stageGain.system)}）`,
+          label: `${percent(afterSystem.availability)}（${points(stageGain.system)}）`,
         },
+        ...(tolerant.length
+          ? [
+              {
+                name: `最后做${measureLayerNames.tolerant}（${tolerant.length} 项）`,
+                value: after.availability,
+                color: C.violet,
+                label: `${percent(after.availability)}（${points(stageGain.tolerant)}）`,
+              },
+            ]
+          : []),
       ],
       // 组件级措施去掉的多是恢复较快的故障，剩下的故障平均单次损失可能反而变长
       mixShift = afterComponent.mttrHours > before.mttrHours * 1.05;
     add(
-      `先升 MTBF 再降 MTTR：组件级 ${points(stageGain.component)}，系统级 ${points(stageGain.system)}`,
-      `组件级措施把 MTBF 从 ${duration(before.mtbfHours)} 提到 ${duration(afterComponent.mtbfHours)}，可用度到 ${percent(afterComponent.availability)}；在此基础上系统级措施把单次等效损失从 ${duration(afterComponent.mttrHours)} 缩到 ${duration(after.mttrHours)}，可用度到 ${percent(after.availability)}。`,
+      tolerant.length
+        ? `分三段做：${stageText}`
+        : `先升 MTBF 再降 MTTR：${stageText}`,
+      `组件级措施把 MTBF 从 ${duration(before.mtbfHours)} 提到 ${duration(afterComponent.mtbfHours)}，可用度到 ${percent(afterComponent.availability)}；在此基础上系统级措施把单次等效损失从 ${duration(afterComponent.mttrHours)} 缩到 ${duration(afterSystem.mttrHours)}，可用度到 ${percent(afterSystem.availability)}${tolerant.length ? `；最后${measureLayerNames.tolerant}把冗余预留从 ${percent(afterSystem.reserve)} 降到 ${percent(after.reserve)}，可用度到 ${percent(after.availability)}` : ""}。`,
       [
         ...hbars(LEFT, TOP + 0.6, WIDTH * 0.6, 3.0, rows, {
           nameW: 3.3,
           labelW: 2.5,
-          rowH: 0.95,
+          rowH: tolerant.length ? 0.74 : 0.95,
           max: 1,
           target,
           targetLabel: "目标 " + percent(target),
@@ -2090,13 +2147,16 @@ export function buildBrief(
           2.35,
           1.3,
           "单次等效损失",
-          fromTo(duration(afterComponent.mttrHours), duration(after.mttrHours)),
+          fromTo(
+            duration(afterComponent.mttrHours),
+            duration(afterSystem.mttrHours),
+          ),
           "系统级措施",
           C.orange,
         ),
         ...bullets(
           LEFT + WIDTH * 0.64,
-          TOP + 0.3,
+          TOP + (tolerant.length ? 0 : 0.3),
           WIDTH * 0.36,
           [
             {
@@ -2105,8 +2165,16 @@ export function buildBrief(
             },
             {
               head: `第二段 · ${measureLayerNames.system}（降 MTTR）：`,
-              text: `检测、恢复、隔离与弹性、检查点共 ${system.length} 项，MTBF 不变，单次等效损失 ${duration(afterComponent.mttrHours)} → ${duration(after.mttrHours)}，可用度 ${points(stageGain.system)}。`,
+              text: `检测、恢复、隔离与弹性、检查点共 ${system.length} 项，MTBF 不变，单次等效损失 ${duration(afterComponent.mttrHours)} → ${duration(afterSystem.mttrHours)}，可用度 ${points(stageGain.system)}。`,
             },
+            ...(tolerant.length
+              ? [
+                  {
+                    head: `第三段 · ${measureLayerNames.tolerant}（减少冗余预留）：`,
+                    text: `${tolerant.map((m) => m.name).join("、")}。故障频次和单次损失都不变，冗余预留 ${percent(afterSystem.reserve)} → ${percent(after.reserve)}，可用度 ${points(stageGain.tolerant)}。`,
+                  },
+                ]
+              : []),
             ...(mixShift
               ? [
                   {
@@ -2117,11 +2185,11 @@ export function buildBrief(
               : []),
             {
               head: "到目标还要多少：",
-              text: `MTBF ${duration(afterComponent.mtbfHours)} 时，${percent(target)} 允许的单次等效损失是 ${duration(((1 - after.overhead) / target - 1) * afterComponent.mtbfHours)}；方案做到 ${duration(after.mttrHours)}。`,
+              text: `MTBF ${duration(afterComponent.mtbfHours)}、与故障无关的损耗（公共开销${tolerant.length ? "和冗余预留" : ""}）${percent(after.overhead)} 时，${percent(target)} 允许的单次等效损失是 ${duration(((1 - after.overhead) / target - 1) * afterComponent.mtbfHours)}；方案做到 ${duration(after.mttrHours)}。`,
             },
           ],
-          12,
-          0.13,
+          tolerant.length ? 11 : 12,
+          tolerant.length ? 0.1 : 0.13,
         ).prims,
       ],
     );
@@ -2146,7 +2214,7 @@ export function buildBrief(
     }
     const negative = extra.filter((s) => s.gain < -0.0005),
       major = path.steps
-        .filter((s) => s.gain >= 0.005 || layerOf(s.category) === "component")
+        .filter((s) => s.gain >= 0.005 || layerOf(s.category) !== "system")
         .slice(0, 10),
       rest = [
         ...path.steps.filter((s) => !major.includes(s)),
@@ -2171,8 +2239,8 @@ export function buildBrief(
     for (const s of negative)
       push(s.name, "在这组措施里是负收益", s.gain, C.bad);
     add(
-      `组合收益：组件级 ${points(stageGain.component)}，系统级 ${points(stageGain.system)}，逐项叠加到 ${percent(level)}`,
-      `先把组件级措施逐项加入（升 MTBF），再逐项加入系统级措施（降 MTTR）；每一段内每一步取“在已选措施基础上提升最大”的一项，已扣除措施之间的重叠。${
+      `组合收益：${stageText}，逐项叠加到 ${percent(level)}`,
+      `先把组件级措施逐项加入（升 MTBF），再逐项加入系统级措施（降 MTTR）${tolerant.length ? "，最后加入容错组网（减少冗余预留）" : ""}；每一段内每一步取“在已选措施基础上提升最大”的一项，已扣除措施之间的重叠。${
         negative.length
           ? `${negative.map((s) => `“${s.name}”`).join("、")}在这组措施里是负收益（合计 ${points(negative.reduce((sum, s) => sum + s.gain, 0))}）。`
           : ""
@@ -2181,6 +2249,9 @@ export function buildBrief(
         ...legend(LEFT, TOP - 0.12, [
           [C.blue, "组件级（降频次）"],
           [C.orange, "系统级（缩短单次损失）"],
+          ...(tolerant.length
+            ? ([[C.violet, "容错组网（减少冗余预留）"]] as [string, string][])
+            : []),
           [C.grey, "现状 / 小项合计"],
           ...(negative.length
             ? ([[C.bad, "负收益"]] as [string, string][])

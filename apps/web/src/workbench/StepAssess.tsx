@@ -560,9 +560,13 @@ export default function StepAssess() {
                 );
               })}
               <tr className="rw-row-muted">
-                <td>公共开销</td>
+                <td>
+                  {system.reserve > 0 ? "冗余预留与公共开销" : "公共开销"}
+                </td>
                 <td colSpan={6} className="rw-muted">
                   与故障无关的固定损耗，占运行时间的 {percent(system.overhead)}
+                  {system.reserve > 0 &&
+                    `：为降级调度预留的冗余算力 ${percent(system.reserve)}，其余是保存检查点、在线检测等公共开销`}
                 </td>
                 <td>
                   <span className="rw-lossbar">
@@ -642,10 +646,13 @@ export default function StepAssess() {
                 训练任务是串联系统：任何一个模块故障都会打断任务，任务停下来时不会再产生新故障。按更新报酬定理，每运行
                 1 小时平均损失 ρ = Σ λᵢ·MTTRᵢ 小时，所以有效产出占比为：
               </p>
-              <Formula>A = (1 − 公共开销) / (1 + ρ)</Formula>
+              <Formula>A = (1 − 冗余预留) × (1 − 公共开销) / (1 + ρ)</Formula>
               <p>
                 这个式子对任何损失水平都成立，不会像“1 −
-                损失/窗口”那样算出负数。
+                损失/窗口”那样算出负数。冗余预留是为降级调度留出的算力：坏一张卡要把它所在的一组卡整组调度出去，预留占比
+                = 降级调度的颗粒度 ÷ 调度域规模，当前是{" "}
+                {percent(system.reserve)}
+                。它和公共开销一样与故障次数无关，从运行时间里按比例扣除。
               </p>
             </li>
             <li>
@@ -654,8 +661,8 @@ export default function StepAssess() {
                 模块可用度 Aᵢ = 1 / (1 + ρᵢ)
                 是“只有这个模块出故障”时的系统可用度；模块损失时间 = 窗口 × ρᵢ /
                 (1 +
-                ρ)，各模块相加再加公共开销，恰好等于系统总损失。是否超预算按 ρᵢ
-                与分配值 ρᵢ* 比较。
+                ρ)，各模块相加再加冗余预留和公共开销，恰好等于系统总损失。是否超预算按
+                ρᵢ 与分配值 ρᵢ* 比较。
               </p>
             </li>
           </ol>
