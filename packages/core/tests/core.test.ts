@@ -27,6 +27,8 @@ import {
   minimumDegrees,
   modelHash,
   necessity,
+  robustTarget,
+  ROBUST_MARGIN,
   parseCoreModel,
   priorityPath,
   recommend,
@@ -1609,7 +1611,7 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
     model.scenario.target = 0.95;
     expect(minimumDegrees(model, ["m-fit", "m-cov"]).get("m-cov")).toBeNull();
   });
-  it("哪些必须做：逐项去掉重新评估；默认方案贡献最大的 8 项由评估得到，只做这 8 项就达标", () => {
+  it("哪些必须做：逐项去掉重新评估，对照稳健目标判断；默认方案贡献最大的 8 项都必须做", () => {
     const model = defaultCoreModel(),
       ids = model.measures.filter((m) => m.enabled).map((m) => m.id),
       evaluate = createEvaluator(model),
@@ -1661,11 +1663,16 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
       "hbm-ecc": 0.25,
       "online-screen": 0.09,
     });
-    // 默认方案 95.98%，有 0.98 个百分点的余量：单独去掉就跌破目标的才必须做，共 5 项；其余单独去掉仍达标。
-    // 其中“亚健康自感知”去掉后是 94.995%，刚好在目标线下
+    // 默认方案 95.98%：达到目标，但没有多出稳健目标（目标 + 1 个百分点 = 96%）的余量，
+    // 去掉后会下降的都必须做，共 9 项：贡献最大的 8 项，加上“在线压测增强与筛查”。
+    // 其中 5 项去掉后跌破目标（“亚健康自感知”去掉后是 94.995%，刚好在目标线下），另 4 项去掉后仍达标、但留不足稳健余量
     expect(full).toBeGreaterThanOrEqual(target);
-    const must = need.filter((n) => n.must).map((n) => n.id);
-    expect([...must].sort()).toEqual(
+    expect(ROBUST_MARGIN).toBe(0.01);
+    expect(full).toBeLessThan(robustTarget(target));
+    const must = need.filter((n) => n.must).map((n) => n.id),
+      below = need.filter((n) => n.reason === "target").map((n) => n.id);
+    expect([...must].sort()).toEqual([...eight, "online-screen"].sort());
+    expect([...below].sort()).toEqual(
       [
         "elastic-recover",
         "optical-reliability",
@@ -1674,26 +1681,60 @@ describe("设计：贡献分摊、推荐与参数反推", () => {
         "tolerant-fabric",
       ].sort(),
     );
-    expect(need.every((n) => n.reason === (n.must ? "target" : "margin"))).toBe(
-      true,
-    );
-    for (const n of need) expect(n.without >= target, n.id).toBe(!n.must);
+    for (const n of need) {
+      expect(n.without >= target, n.id).toBe(n.reason !== "target");
+      expect(n.reason, n.id).toBe(
+        below.includes(n.id) ? "target" : n.must ? "robust" : "none",
+      );
+    }
+    // 进程重调度（参数不改进）、智能故障管理 Agent、机房后备电源去掉后几乎不变
+    expect(
+      need
+        .filter((n) => !n.must)
+        .map((n) => n.id)
+        .sort(),
+    ).toEqual(["fast-recover", "fault-agent", "site-power-backup"]);
+    // 稳健余量取 0（只对照目标）时回到“去掉后跌破目标的才必须做”：5 项，其余是余量
+    const plain = necessity(model, ids, 0);
+    expect(
+      plain
+        .filter((n) => n.must)
+        .map((n) => n.id)
+        .sort(),
+    ).toEqual([...below].sort());
+    expect(
+      plain.every((n) => n.reason === (n.must ? "target" : "margin")),
+    ).toBe(true);
+    // 方案高出稳健目标时：去掉后还在稳健目标之上的才是余量（稳健余量 0.5 个百分点，稳健目标 95.5%）
+    expect(
+      Object.fromEntries(
+        necessity(model, ids, 0.005).map((n) => [n.id, n.reason]),
+      ),
+    ).toMatchObject({
+      "aicore-screening": "robust",
+      "fast-checkpoint": "robust",
+      "hbm-ecc": "margin",
+      "online-screen": "margin",
+      "slow-detect": "target",
+    });
     expect(need.find((n) => n.id === "slow-detect")!.without).toBeCloseTo(
       0.94995,
       5,
     );
-    // 余量不能叠加着用：只做必须做的 5 项只到 94.21%；8 项里另外 3 项（CKPT 回滚优化、AICore 压测、HBM 纠错）
+    // 只对照目标的话余量也不能叠加着用：只做去掉后跌破目标的 5 项只到 94.21%；8 项里另外 3 项（CKPT 回滚优化、AICore 压测、HBM 纠错）
     // 全去掉是 94.40%，去掉其中两项也只有“CKPT 回滚优化 + HBM 纠错”这一种组合还能达标（95.13%）
-    expect(evaluate(new Set(must))).toBeCloseTo(0.9421, 4);
+    expect(evaluate(new Set(below))).toBeCloseTo(0.9421, 4);
+    expect(evaluate(new Set(must))).toBeCloseTo(0.9596, 4);
     expect(
       without("fast-checkpoint", "aicore-screening", "hbm-ecc"),
     ).toBeCloseTo(0.944, 4);
     expect(without("fast-checkpoint", "aicore-screening")).toBeLessThan(target);
     expect(without("aicore-screening", "hbm-ecc")).toBeLessThan(target);
     expect(without("fast-checkpoint", "hbm-ecc")).toBeCloseTo(0.9513, 4);
-    // 与“最低要求”一致：必须做的兑现比例大于 0，余量的为 0
+    // “最低要求”对照的是目标：去掉后跌破目标的兑现比例大于 0，其余为 0
     const degrees = minimumDegrees(model, ids);
-    for (const n of need) expect(degrees.get(n.id)! > 0, n.id).toBe(n.must);
+    for (const n of need)
+      expect(degrees.get(n.id)! > 0, n.id).toBe(n.reason === "target");
     // 没有余量的方案（“静默故障在线检测”不含漏检后的定期校验，94.39%）：去掉后可用度会下降的 9 项都必须做
     const short = withoutLateAudit(),
       shortNeed = necessity(short, ids);

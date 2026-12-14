@@ -28,6 +28,8 @@ import {
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
+  ROBUST_MARGIN,
+  type Necessity,
   priorityPath,
   readParam,
   shapley,
@@ -1693,7 +1695,8 @@ function SweetSection() {
   const { model, analysis, verification, stale, update } = useWorkbench(),
     measured = !stale && verification?.design.robustMargin !== undefined,
     [custom, setCustom] = useState<number | null>(null),
-    margin = custom ?? (measured ? verification!.design.robustMargin! : 0.01);
+    margin =
+      custom ?? (measured ? verification!.design.robustMargin! : ROBUST_MARGIN);
   const result = useMemo(
     () => ({
       spots: sweetSpots(model, margin),
@@ -2078,6 +2081,11 @@ function FocusSection() {
       rows.filter((m) => layerOf(m.category) === layer).length,
     must = rows.filter((m) => result.need.get(m.id)!.must),
     spare = rows.length - must.length,
+    reasonCount = (reason: Necessity["reason"]) =>
+      rows.filter((m) => result.need.get(m.id)!.reason === reason).length,
+    // 去掉后仍达标、但留不足稳健余量的
+    thin = reasonCount("robust"),
+    marginText = points(ROBUST_MARGIN).replace("+", ""),
     mustOnly = must.length
       ? createEvaluator(model)(new Set(must.map((m) => m.id)))
       : baseline.system.availability,
@@ -2109,8 +2117,19 @@ function FocusSection() {
         <b>{points(result.availability - result.component.availability)}</b>。
         {must.length > 0 &&
           (met
-            ? `逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项都会跌破目标` +
-              (spare ? `；其余 ${spare} 项单独去掉仍达标，可作为余量。` : "。")
+            ? (thin
+                ? `按稳健目标（目标之上留 ${marginText} 余量）逐项去掉重新评估：${must.length} 项必须做，` +
+                  (must.length > thin
+                    ? `其中 ${must.length - thin} 项去掉后跌破目标，${thin} 项去掉后虽然达标、但留不足稳健余量`
+                    : "去掉其中任何一项都留不足稳健余量")
+                : `逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项都会跌破目标`) +
+              (reasonCount("margin")
+                ? `；其余 ${reasonCount("margin")} 项单独去掉仍留有稳健余量，可作为余量`
+                : "") +
+              (reasonCount("none")
+                ? `；${reasonCount("margin") ? "另" : "其余"} ${reasonCount("none")} 项去掉后几乎不变`
+                : "") +
+              "。"
             : `这组措施做足也还差 ${((target - result.availability) * 100).toFixed(2)} pp，没有余量。逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项差距都会拉大` +
               (spare ? `；其余 ${spare} 项去掉后几乎不变。` : "。"))}
         {must.length > 0 && must.length < rows.length && (
@@ -2184,7 +2203,8 @@ function FocusSection() {
                       <>
                         <span className="rw-muted">可作为余量</span>
                         <small className="rw-focus-min">
-                          去掉后 {percentAgainst(need.without, target)}，仍达标
+                          去掉后 {percentAgainst(need.without, target)}
+                          ，仍留有稳健余量
                         </small>
                       </>
                     ) : (
@@ -2193,6 +2213,7 @@ function FocusSection() {
                         <small className="rw-focus-min">
                           去掉后 {percentAgainst(need.without, target)}（
                           {points(-need.drop)}）
+                          {need.reason === "robust" && "，留不足稳健余量"}
                           {minimum !== null &&
                             minimum !== undefined &&
                             minimum > 1e-6 && (
@@ -2233,7 +2254,11 @@ function FocusSection() {
       </div>
       <p className="rw-hint">
         优先级按 Shapley
-        贡献从大到小排列，各项贡献相加等于这组措施的总提升。“是否必须做”由逐项重新评估得到：只去掉这一项、其余照做，看系统可用度掉到多少。这组措施能达标时，去掉后跌破目标的必须做，仍达标的可作为余量；“至少兑现”是其余各项按计划兑现时，这一项的效果最少兑现多少仍能达标，比例越接近
+        贡献从大到小排列，各项贡献相加等于这组措施的总提升。“是否必须做”由逐项重新评估得到：只去掉这一项、其余照做，看系统可用度掉到多少，对照稳健目标（目标之上留
+        {" " + marginText + " "}
+        余量，用来覆盖窗口之间的波动）判断。这组措施能达标时，去掉后跌破目标的必须做；去掉后虽然达标、但留不足稳健余量的也必须做（方案本身就没有多出稳健余量时，下降不到
+        0.05 pp
+        的不算）；去掉后仍留有稳健余量的可作为余量。“至少兑现”是其余各项按计划兑现时，这一项的效果最少兑现多少仍能达标，比例越接近
         100%
         越没有打折的余地。这组措施做足也不达标时没有余量，去掉后可用度会下降的都必须做（下降不到
         0.05 pp 的不算）。

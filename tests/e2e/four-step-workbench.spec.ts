@@ -235,27 +235,39 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(path.getByRole("row", { name: /^5 容错组网/ })).toContainText(
     "+10.41 pp",
   );
-  // 结论：哪些必须做由逐项“只去掉这一项、其余照做”重新评估给出。默认方案有 0.98 pp 的余量：
-  // 贡献最大的 8 项（用户点名的 8 项）排在最前，其中单独去掉就跌破目标的 5 项标“必须做”，另 3 项单独去掉仍达标
+  // 结论：哪些必须做由逐项“只去掉这一项、其余照做”重新评估给出，对照稳健目标（目标 + 1 pp 稳健余量）判断。
+  // 默认方案 95.98% 没有多出稳健目标的余量：贡献最大的 8 项（用户点名的 8 项）都必须做，
+  // 其中 5 项去掉后跌破目标，CKPT 回滚优化、AICore 压测、HBM 纠错去掉后虽然达标、但留不足稳健余量
   const focusDefault = page.getByRole("region", { name: "重点措施结论" });
   await expect(focusDefault).toContainText("这组措施可达 95.98%");
   await expect(focusDefault).toContainText(
-    "5 项必须做，去掉其中任何一项都会跌破目标；其余 7 项单独去掉仍达标，可作为余量",
+    "按稳健目标（目标之上留 1.00 pp 余量）逐项去掉重新评估：9 项必须做，其中 5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量；其余 3 项去掉后几乎不变",
   );
-  await expect(focusDefault).toContainText("只做必须做的这 5 项可到 94.21%");
+  await expect(focusDefault).toContainText("只做必须做的这 9 项可到 95.96%");
   for (const [rank, name, must] of [
     [1, "容错组网", true],
     [2, "Hi-One 下一代光模块", true],
     [3, "弹性恢复", true],
     [4, "静默故障在线检测", true],
-    [5, "CKPT 回滚优化", false],
-    [6, "AICore 静默故障压测", false],
+    [5, "CKPT 回滚优化", true],
+    [6, "AICore 静默故障压测", true],
     [7, "亚健康自感知", true],
-    [8, "HBM 新纠错技术", false],
+    [8, "HBM 新纠错技术", true],
+    [10, "在线压测增强与筛查", true],
   ] as const)
     await expect(
       focusDefault.getByRole("row", { name: new RegExp(`^${rank} ${name}`) }),
     ).toContainText(must ? "必须做去掉后" : "可作为余量去掉后");
+  // 去掉后的可用度写实际算出来的值
+  await expect(
+    focusDefault.getByRole("row", { name: /^5 CKPT 回滚优化/ }),
+  ).toContainText("必须做去掉后 95.39%（−0.59 pp），留不足稳健余量");
+  await expect(
+    focusDefault.getByRole("row", { name: /^6 AICore 静默故障压测/ }),
+  ).toContainText("必须做去掉后 95.24%（−0.74 pp），留不足稳健余量");
+  await expect(
+    focusDefault.getByRole("row", { name: /^8 HBM 新纠错技术/ }),
+  ).toContainText("必须做去掉后 95.73%（−0.25 pp），留不足稳健余量");
   await expect(
     focusDefault.getByRole("row", { name: /^2 Hi-One 下一代光模块/ }),
   ).toContainText("必须做去掉后 90.46%（−5.51 pp）；至少兑现 83%");
@@ -268,7 +280,8 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   ).toContainText("必须做去掉后 94.995%（−0.98 pp）");
   await expect(
     focusDefault.getByRole("row", { name: /^9 智能故障管理 Agent/ }),
-  ).toContainText("可作为余量去掉后 95.97%，仍达标");
+  ).toContainText("去掉后几乎不变");
+  await expect(focusDefault).not.toContainText("可作为余量去掉后");
   await expect(focusDefault).not.toContainText("漏检静默故障定期校验");
   const component = page.getByRole("region", { name: "组件级高可用" });
   await expect(component).toContainText("Hi-One 下一代光模块");
@@ -423,16 +436,16 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 结论紧跟在组合收益后面，恢复链保留；其余几节折叠在最后，点开才展开
   const focus = page.getByRole("region", { name: "重点措施结论" });
   await expect(focus).toContainText("这组措施可达 95.98%");
-  // 改回计划值之后仍是达标的结论：去掉后跌破目标的才必须做，其余是余量
+  // 改回计划值之后仍是达标的结论：对照稳健目标，9 项必须做
   await expect(focus).toContainText(
-    "5 项必须做，去掉其中任何一项都会跌破目标；其余 7 项单独去掉仍达标，可作为余量",
+    "按稳健目标（目标之上留 1.00 pp 余量）逐项去掉重新评估：9 项必须做，其中 5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量；其余 3 项去掉后几乎不变",
   );
   await expect(focus.getByRole("row", { name: /^1 容错组网/ })).toContainText(
     "至少兑现 91%",
   );
   await expect(
     focus.getByRole("row", { name: /^5 CKPT 回滚优化/ }),
-  ).toContainText("可作为余量去掉后 95.39%，仍达标");
+  ).toContainText("必须做去掉后 95.39%（−0.59 pp），留不足稳健余量");
   const designChain = page.getByRole("region", { name: "恢复链与计算过程" });
   const benefit = page.getByRole("region", { name: "各措施值多少" });
   await expect(benefit).toHaveCount(0);

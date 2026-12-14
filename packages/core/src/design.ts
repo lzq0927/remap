@@ -796,6 +796,14 @@ export function minimumDegrees(model: CoreModel, ids: string[]) {
 
 /** 去掉后可用度下降不到这么多的，视为去掉也没有影响（0.05 个百分点，即一位小数下看不出来）。 */
 export const NEGLIGIBLE_DROP = 0.0005;
+/**
+ * 默认的稳健余量（1 个百分点）：方案的均值要高出目标这么多，才算留足了窗口间波动的余地。
+ * 设计甜点在没有仿真结果时用它，“哪些必须做”固定用它。
+ */
+export const ROBUST_MARGIN = 0.01;
+/** 稳健目标 = 目标 + 稳健余量。 */
+export const robustTarget = (target: number, margin = ROBUST_MARGIN) =>
+  Math.min(0.999999, target + margin);
 export type Necessity = {
   id: string;
   /** 只去掉这一项、其余照做时的系统可用度。 */
@@ -805,24 +813,31 @@ export type Necessity = {
   /** 是否必须做。 */
   must: boolean;
   /**
-   * 判断依据：target 去掉后跌破目标；gap 方案本身未达标、没有余量，去掉后差距拉大；
-   * margin 去掉后仍达标；none 去掉后几乎不变。
+   * 判断依据：target 去掉后跌破目标；robust 去掉后仍达标，但留不足稳健余量；
+   * gap 方案本身未达标、没有余量，去掉后差距拉大；margin 去掉后仍留有稳健余量；none 去掉后几乎不变。
    */
-  reason: "target" | "gap" | "margin" | "none";
+  reason: "target" | "robust" | "gap" | "margin" | "none";
 };
 /**
- * 哪些措施必须做：逐项“只去掉这一项、其余照做”重新评估。
- * - 这组措施做足能达标（系统目标和各固定域目标都满足）：去掉后不再达标的必须做，仍达标的是余量；
+ * 哪些措施必须做：逐项“只去掉这一项、其余照做”重新评估，对照稳健目标（目标 + 稳健余量）判断。
+ * - 这组措施做足能达标（系统目标和各固定域目标都满足）：去掉后不再达标的必须做；
+ *   去掉后仍达标、但到不了稳健目标的也必须做；仍在稳健目标之上的是余量。
+ *   方案本身就没有多出稳健目标的余量时，去掉后下降不到 0.05 个百分点的不算。
  * - 这组措施做足也不达标：方案本身没有余量，去掉后会让系统可用度下降或让原本达标的固定域不再达标的都必须做，
  *   下降不到 0.05 个百分点的不算。
  */
-export function necessity(model: CoreModel, ids: string[]): Necessity[] {
+export function necessity(
+  model: CoreModel,
+  ids: string[],
+  margin = ROBUST_MARGIN,
+): Necessity[] {
   const scores = goalScores(model),
     system = createEvaluator(model),
     set = new Set(ids),
     full = system(set),
     fullScores = scores(set),
-    met = fullScores.system >= 1 && fullScores.domains >= 1;
+    met = fullScores.system >= 1 && fullScores.domains >= 1,
+    robust = robustTarget(targetAtScale(model, model.scenario.cards), margin);
   return ids.map((id) => {
     const rest = new Set(set);
     rest.delete(id);
@@ -830,8 +845,17 @@ export function necessity(model: CoreModel, ids: string[]): Necessity[] {
       drop = full - without,
       restScores = scores(rest);
     if (met) {
-      const must = restScores.system < 1 || restScores.domains < 1;
-      return { id, without, drop, must, reason: must ? "target" : "margin" };
+      if (restScores.system < 1 || restScores.domains < 1)
+        return { id, without, drop, must: true, reason: "target" };
+      // 方案高于稳健目标：去掉后还在稳健目标之上的才是余量
+      if (full >= robust)
+        return without < robust
+          ? { id, without, drop, must: true, reason: "robust" }
+          : { id, without, drop, must: false, reason: "margin" };
+      // 方案达标但没有多出稳健目标的余量：去掉后会下降的都必须做
+      return drop >= NEGLIGIBLE_DROP
+        ? { id, without, drop, must: true, reason: "robust" }
+        : { id, without, drop, must: false, reason: "none" };
     }
     const must =
       drop >= NEGLIGIBLE_DROP ||

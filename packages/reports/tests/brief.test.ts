@@ -77,8 +77,14 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     );
     expect(texts).toContain("每一段内各项不分先后");
     expect(texts).not.toContain("在已选措施基础上提升最大");
-    // 哪些必须做由逐项“去掉后重新评估”得到：方案有 0.98 pp 的余量，单独去掉就跌破目标的是 5 项
-    expect(titles).toContain("哪些必须做：去掉这 5 项中的任何一项都会跌破目标");
+    // 哪些必须做由逐项“去掉后重新评估”得到，对照稳健目标（目标 + 1 pp）判断：
+    // 方案 95.98% 没有多出稳健目标的余量，去掉后会下降的 9 项都必须做
+    expect(titles).toContain(
+      "哪些必须做：方案 95.98% 没有多余的稳健余量，这 9 项缺一不可",
+    );
+    expect(texts).toContain(
+      "对照稳健目标（目标 95.00% 之上留 1.00 pp 余量，用来覆盖窗口之间的波动）判断：5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量，都必须做（下降不到 0.05 pp 的不算）。",
+    );
     const rows = focusRows(brief);
     // 贡献最大的 8 项（按 Shapley 分摊排序）
     expect(rows.slice(0, 8).map((row) => row[1])).toEqual([
@@ -96,12 +102,12 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       true,
       true,
       true,
-      false,
-      false,
+      true,
+      true,
+      true,
       true,
       false,
-      false,
-      false,
+      true,
     ]);
     expect(rows[0][4]).toBe("必须做，兑现 ≥ 91%（≤ 2.8%）");
     expect(rows[3].slice(1, 5)).toEqual([
@@ -110,7 +116,17 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       "检出率 90% → 95% 等 2 项",
       "必须做，兑现 ≥ 64%（≥ 93.19%）",
     ]);
-    expect(rows[4][4]).toBe("可作为余量");
+    // CKPT 回滚优化、AICore 压测、HBM 纠错去掉后仍在 95% 以上，但留不足稳健余量：也必须做
+    expect(rows[4][4]).toBe("必须做（去掉后 −0.59 pp，留不足稳健余量）");
+    expect(rows[5][4]).toBe("必须做（去掉后 −0.74 pp，留不足稳健余量）");
+    expect(rows[7][4]).toBe("必须做（去掉后 −0.25 pp，留不足稳健余量）");
+    expect(rows[8].slice(1, 5)).toEqual([
+      "智能故障管理 Agent",
+      "系统级·恢复",
+      "人工恢复耗时 4 小时 → 60 分钟",
+      "去掉后几乎不变",
+    ]);
+    expect(rows[9][4]).toBe("必须做（去掉后 −0.09 pp，留不足稳健余量）");
     // “亚健康自感知”去掉后是 94.995%，刚好在目标线下：两位小数会写成 95.00%，这里多写一位，看得出低于目标
     expect(texts).toContain("94.995%（−0.98 pp）");
     expect(texts).not.toContain("95.00%（−0.98 pp）");

@@ -14,6 +14,7 @@ import {
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
+  ROBUST_MARGIN,
   priorityPath,
   readParam,
   recoveryLevelNames,
@@ -918,6 +919,9 @@ export function buildBrief(
     // 逐项“只去掉这一项、其余照做”重新评估，得到哪些必须做
     need = new Map(necessity(model, [...enabledIds]).map((n) => [n.id, n])),
     mustList = byShare.filter((m) => need.get(m.id)?.must),
+    // 去掉后仍达标、但留不足稳健余量的
+    thinList = mustList.filter((m) => need.get(m.id)!.reason === "robust"),
+    marginText = points(ROBUST_MARGIN).replace("+", ""),
     potential = layerPotential(model),
     nameOf = (id: string) =>
       model.measures.find((m) => m.id === id)?.name ?? id,
@@ -2253,7 +2257,7 @@ export function buildBrief(
           name: m.name,
           value: without,
           label: `${percentAgainst(without, target)}（${points(-share.get(m.id)!.marginal)}）`,
-          color: without >= target ? C.green : C.bad,
+          color: need.get(m.id)?.must ? C.bad : C.green,
         };
       }),
       half = (WIDTH - 0.4) / 2;
@@ -2261,12 +2265,19 @@ export function buildBrief(
       !mustList.length
         ? "各措施的贡献，以及去掉任何一项的后果"
         : met
-          ? `哪些必须做：去掉这 ${mustList.length} 项中的任何一项都会跌破目标`
+          ? thinList.length
+            ? `哪些必须做：方案 ${percent(after.availability)} 没有多余的稳健余量，这 ${mustList.length} 项缺一不可`
+            : `哪些必须做：去掉这 ${mustList.length} 项中的任何一项都会跌破目标`
           : `哪些必须做：方案没有余量，去掉这 ${mustList.length} 项中的任何一项差距都会拉大`,
       `左图把总提升 ${points(totalGain)} 按 Shapley 值分摊到各项措施；右图是“只去掉这一项、其余照做”系统可用度会掉到多少。` +
         (mustList.length
           ? met
-            ? "去掉后跌破目标的必须做。"
+            ? thinList.length
+              ? `对照稳健目标（目标 ${percent(target)} 之上留 ${marginText} 余量，用来覆盖窗口之间的波动）判断：` +
+                (mustList.length > thinList.length
+                  ? `${mustList.length - thinList.length} 项去掉后跌破目标，${thinList.length} 项去掉后虽然达标、但留不足稳健余量，都必须做（下降不到 0.05 pp 的不算）。`
+                  : "去掉其中任何一项都留不足稳健余量（下降不到 0.05 pp 的不算）。")
+              : "去掉后跌破目标的必须做。"
             : `当前方案 ${percent(after.availability)}，本身还差 ${((target - after.availability) * 100).toFixed(2)} pp，去掉后可用度会下降的都必须做（下降不到 0.05 pp 的不算）。`
           : ""),
       [
@@ -2324,7 +2335,11 @@ export function buildBrief(
               ? `必须做（去掉后 ${points(-need.get(m.id)!.drop)}）`
               : "去掉后几乎不变"
             : degree <= 1e-6
-              ? "可作为余量"
+              ? need.get(m.id)?.must
+                ? `必须做（去掉后 ${points(-need.get(m.id)!.drop)}，留不足稳健余量）`
+                : need.get(m.id)?.reason === "none"
+                  ? "去掉后几乎不变"
+                  : "可作为余量"
               : `必须做，兑现 ≥ ${percent(degree, 0)}` +
                 (base !== null && effect.op !== "add"
                   ? `（${higherIsBetter(effect.param) ? "≥" : "≤"} ${paramText(effect.param, applyEffect(effect, base, m.applicability * degree))}）`
@@ -2336,7 +2351,8 @@ export function buildBrief(
         effectSummary(model, m) +
           (m.effects.length > 1 ? ` 等 ${m.effects.length} 项` : ""),
         (degree !== null && degree !== undefined && degree > 0.9) ||
-        ((degree === null || degree === undefined) && need.get(m.id)?.must)
+        ((degree === null || degree === undefined || degree <= 1e-6) &&
+          need.get(m.id)?.must)
           ? { text: floor, bold: true, color: C.bad }
           : floor,
         points(share.get(m.id)!.shapley),
@@ -2372,7 +2388,7 @@ export function buildBrief(
 
   // ---------- 设计甜点 ----------
   if (enabled.length) {
-    const margin = verification?.design.robustMargin ?? 0.01,
+    const margin = verification?.design.robustMargin ?? ROBUST_MARGIN,
       route = sweetRoute(model, margin),
       kinds = {
         add: "启用",
