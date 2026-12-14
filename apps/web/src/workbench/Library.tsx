@@ -21,6 +21,7 @@ import {
   faultKinds,
   layerOf,
   lossPerEvent,
+  recoveryTime,
   measureCategories,
   measureCategoryNames,
   measureLayerNames,
@@ -45,7 +46,14 @@ import {
   newId,
   targetText,
 } from "./helpers";
-import { confirmAction, duration, hours, points, saveFile } from "./format";
+import {
+  confirmAction,
+  duration,
+  hours,
+  percent,
+  points,
+  saveFile,
+} from "./format";
 import { Dialog, DurationField, NumberField, TextField, Toggle } from "./ui";
 
 type Tab = "modes" | "measures" | "modules";
@@ -416,8 +424,10 @@ function ModeLibrary() {
             }
           />
           <p className="rw-hint rw-dialog-hint">
-            单次等效损失 <b>{duration(lossPerEvent(ladderMode))}</b>
-            。成功率填 0 表示这种故障不走这一级。
+            单次恢复时间 <b>{duration(recoveryTime(ladderMode))}</b>
+            （不乘影响系数；乘 {percent(ladderMode.impact, 1)} 后等效损失{" "}
+            {duration(lossPerEvent(ladderMode))}）。成功率填 0
+            表示这种故障不走这一级。
           </p>
         </Dialog>
       )}

@@ -21,6 +21,7 @@ import {
   loadByStage,
   loadPerTenThousand,
   lossPerEvent,
+  recoveryTime,
   makeLadder,
   measureLayers,
   minimumDegrees,
@@ -395,6 +396,22 @@ describe("恢复阶梯：从小到大逐级尝试", () => {
       ["rework", true],
     ]);
     expect(main.lossHours * 3600).toBeCloseTo(10 + 240 + 60 + 300 + 60, 9);
+  });
+  it("单次恢复时间不乘影响范围：光模块光链路失效现状 13.5 分钟，设计后 2.1 分钟", () => {
+    const model = metModel(),
+      before = model.modes.find((m) => m.id === "optical-fault")!,
+      after = applyMeasures(model).modes.find((m) => m.id === "optical-fault")!;
+    // 检测 10 秒 + 进程重调度 30% × 240 秒 + 70% × [CKPT 99% ×（10 + 5 分钟）+ 1% 人工 4 小时]
+    expect(recoveryTime(before) * 60).toBeCloseTo(13.48, 2);
+    expect(recoveryTime(after) * 60).toBeCloseTo(2.11, 2);
+    // 乘影响范围 29.8% 才是折成整集群的等效损失
+    expect(lossPerEvent(before)).toBeCloseTo(0.298 * recoveryTime(before), 12);
+    expect(lossPerEvent(before) * 60).toBeCloseTo(4.02, 2);
+    // 各级另有影响范围时也一并去掉
+    const scoped = structuredClone(before);
+    scoped.ladder.restart.impact = 0.5;
+    expect(recoveryTime(scoped)).toBeCloseTo(recoveryTime(before), 12);
+    expect(lossPerEvent(scoped)).toBeLessThan(lossPerEvent(before));
   });
   it("事件路径的概率合计为 1，按概率加权的损失等于单次等效损失", () => {
     for (const m of [mode(), ...metModel().modes]) {

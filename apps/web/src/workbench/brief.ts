@@ -12,6 +12,7 @@ import {
   measureLayerNames,
   measureParamNames,
   minimumDegrees,
+  NEGLIGIBLE_DROP,
   necessity,
   priorityPath,
   readParam,
@@ -2168,15 +2169,21 @@ export function buildBrief(
         gain: evaluate(chosen) - before,
       });
     }
-    const negative = extra.filter((s) => s.gain < -0.0005),
-      major = path.steps
+    // 提升不足 0.05 pp 的（如现状已具备、参数不改进的机制）不单独画，也不计入“其余几项”
+    const negative = extra.filter((s) => s.gain < -NEGLIGIBLE_DROP),
+      material = path.steps.filter((s) => s.gain >= NEGLIGIBLE_DROP),
+      major = material
         .filter((s) => s.gain >= 0.005 || layerOf(s.category) === "component")
         .slice(0, 10),
       rest = [
-        ...path.steps.filter((s) => !major.includes(s)),
-        ...extra.filter((s) => !negative.includes(s)),
+        ...material.filter((s) => !major.includes(s)),
+        ...extra.filter((s) => s.gain >= NEGLIGIBLE_DROP),
       ],
       restGain = rest.reduce((sum, s) => sum + s.gain, 0),
+      // 没画出来的那几项的提升并进终点，瀑布的终点仍是方案的可用度
+      unseen =
+        [...path.steps, ...extra].reduce((sum, s) => sum + s.gain, 0) -
+        [...major, ...rest, ...negative].reduce((sum, s) => sum + s.gain, 0),
       rows: {
         name: string;
         sub: string;
@@ -2195,7 +2202,7 @@ export function buildBrief(
     for (const s of negative)
       push(s.name, "在这组措施里是负收益", s.gain, C.bad);
     add(
-      `组合收益：${stageText}，逐项叠加到 ${percent(level)}`,
+      `组合收益：${stageText}，逐项叠加到 ${percent(level + unseen)}`,
       `先做组件级措施（升 MTBF），再做系统级措施（降 MTTR${reserveCut ? "、减少备卡冗余" : ""}）；每一段内各项不分先后，这一段的提升在段内各项之间平等分摊，已扣除措施之间的重叠。${
         negative.length
           ? `${negative.map((s) => `“${s.name}”`).join("、")}在这组措施里是负收益（合计 ${points(negative.reduce((sum, s) => sum + s.gain, 0))}）。`

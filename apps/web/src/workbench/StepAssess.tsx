@@ -7,6 +7,7 @@ import {
   faultKinds,
   layerPotential,
   lossPerEvent,
+  recoveryTime,
   type FaultKind,
   type FaultMode,
   type ModuleGap,
@@ -956,7 +957,8 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
               }
             />
             <p className="rw-mode-result">
-              单次等效损失 <b>{duration(lossPerEvent(mode))}</b> ·{" "}
+              单次恢复时间 <b>{duration(recoveryTime(mode))}</b>
+              （乘影响系数后等效损失 {duration(lossPerEvent(mode))}） ·{" "}
               <b>{frequency(modeResult.ratePerWeek)}</b> · 每周损失{" "}
               <b>{hours(modeResult.lossHoursPerWeek)}</b>
             </p>

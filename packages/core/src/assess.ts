@@ -439,6 +439,25 @@ export function lossPerEvent(mode: ChainParameters) {
   );
 }
 /**
+ * 去掉影响范围的折算：模式的影响系数和各级的影响范围都按 1。
+ * 用它算出来的是恢复链上实际经过的时间，不是折成整集群的等效损失。
+ */
+export function actualTime<T extends ChainParameters>(mode: T): T {
+  return {
+    ...mode,
+    impact: 1,
+    ladder: Object.fromEntries(
+      recoveryLevels.map((level) => [
+        level,
+        { ...mode.ladder[level], impact: 1 },
+      ]),
+    ) as Ladder,
+  };
+}
+/** 单次恢复时间：一次故障从发生到恢复平均经过的时间，不乘影响范围。 */
+export const recoveryTime = (mode: ChainParameters) =>
+  lossPerEvent(actualTime(mode));
+/**
  * 恢复链上每一级值多少：把这一级设为不可用后，单次等效损失增加多少小时。
  * 正数表示这一级在省时间；负数表示先试它反而更慢（成功率太低或耗时太长）。
  * 不在链上的级别，以及兜底的最后一级，返回 null。

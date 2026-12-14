@@ -212,6 +212,14 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     expect(combined.title).toBe(
       "组合收益：组件级 +15.95 pp，系统级 +20.21 pp，逐项叠加到 95.98%",
     );
+    // 提升不足 0.05 pp 的机房双路、进程重调度不画，也不计入“其余几项”
+    const combinedText = combined.prims
+      .flatMap((p) => (p.t === "text" ? p.runs.map((r) => r.text) : []))
+      .join("|");
+    expect(combinedText).toContain("Hi-One 下一代光模块");
+    expect(combinedText).not.toContain("机房双路");
+    expect(combinedText).not.toContain("进程重调度");
+    expect(combinedText).not.toContain("其余 2 项");
     // 进程重调度一直在用、参数不改进：写“保持”，不写“30% → 30%”
     expect(texts).toContain("进程重调度成功率保持 30%");
     expect(texts).not.toContain("30% → 30%");

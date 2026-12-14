@@ -1,12 +1,13 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
+  actualTime,
   applyMeasures,
   eventPaths,
   ladderOutcomes,
-  lossPerEvent,
   recoveryLevelNames,
   recoveryLevelNotes,
   recoveryLevels,
+  recoveryTime,
   stageLoss,
   stageValues,
   type FaultMode,
@@ -298,7 +299,7 @@ function ChainFigure({
     startX = 196,
     x = (index: number) => startX + index * (boxW + gap),
     width = Math.max(1180, x(outcomes.length) - gap + 4),
-    found = findLoss(mode),
+    found = findTime(mode),
     rail = top + boxH + 48,
     height = rail + 30,
     indexOf = (level: RecoveryLevel | null) =>
@@ -507,7 +508,7 @@ function ChainFigure({
         fill={ink}
         textAnchor="end"
       >
-        单次等效损失 {duration(lossPerEvent(mode))}
+        单次恢复时间 {duration(recoveryTime(mode))}
       </text>
     </svg>
   );
@@ -588,14 +589,18 @@ function TimeBar({
   );
 }
 
+/**
+ * 恢复链只呈现时间本身：各环节、各路径和合计都不乘影响范围（模式的影响系数和各级的影响范围按 1）。
+ * 影响范围的折算只在表尾出现一次。
+ */
 /** 发现故障前的平均等待：检出的很快，漏检的要等兜底手段发现。 */
-const findLoss = (mode: FaultMode) => {
-  const stages = stageLoss(mode);
+const findTime = (mode: FaultMode) => {
+  const stages = stageLoss(actualTime(mode));
   return stages.detect + stages.late;
 };
 /** 期望耗时的构成：发现故障的等待与各恢复级别的“概率 × 时间”，回滚重算并入恢复的那一级。 */
 const expectedSegments = (mode: FaultMode): Segment[] => {
-  const stages = stageLoss(mode);
+  const stages = stageLoss(actualTime(mode));
   return [
     {
       key: "find" as const,
@@ -617,7 +622,7 @@ const expectedSegments = (mode: FaultMode): Segment[] => {
 };
 /** 把路径整理成横条：只画恢复链上的经过，回滚重算并入恢复的那一级；发现故障的等待不在链上，另行说明。 */
 function pathRows(mode: FaultMode) {
-  const paths = eventPaths(mode).filter((p) => p.probability > 0);
+  const paths = eventPaths(actualTime(mode)).filter((p) => p.probability > 0);
   const rows = new Map<string, { probability: number; path: RecoveryPath }>();
   for (const path of paths) {
     const key = path.segments
@@ -696,7 +701,7 @@ function StageTimes({
     );
   const shown = changed && view === "after" ? after : before,
     rows = pathRows(shown),
-    found = findLoss(shown),
+    found = findTime(shown),
     visible = rows.slice(0, 8),
     rest = rows.slice(8),
     longestPath = Math.max(...visible.map((r) => r.hours), 1e-12);
@@ -721,7 +726,7 @@ function StageTimes({
               segments={bar.segments}
               full={sameScale ? longest : bar.total || 1e-12}
               bind={tooltip.bind}
-              label={`${bar.name}单次等效损失 ${duration(bar.total)} 的构成：${bar.segments
+              label={`${bar.name}单次恢复时间 ${duration(bar.total)} 的构成：${bar.segments
                 .filter((s) => s.hours > 0)
                 .map((s) => `${stageNames[s.key]} ${duration(s.hours)}`)
                 .join("，")}`}
@@ -732,7 +737,7 @@ function StageTimes({
       </div>
       <p className="rw-hint">
         每一段是这个环节的期望耗时（走到它的概率 ×
-        时间），整条的长度就是单次等效损失。
+        时间），整条的长度就是单次恢复时间。
         {changed &&
           (sameScale
             ? "两条用同一时间尺度，可以直接比长短。"
@@ -783,7 +788,7 @@ function StageTimes({
           每一行是恢复链上一种可能的经过，条的长度是这条路径实际花的时间（同一时间尺度），左边是走到它的概率；浅色段是失败白费的时间。各行“概率
           × 时间”相加
           {found > 0 ? `，再加上发现故障的平均等待 ${duration(found)}，` : ""}
-          就是上面的单次等效损失。
+          就是上面的单次恢复时间。
           {rest.length > 0 &&
             `另有 ${rest.length} 条更少见的路径未列出，合计 ${share(rest.reduce((sum, r) => sum + r.probability, 0))}。`}
         </p>
@@ -818,12 +823,21 @@ export default function RecoveryChain({
       model.modules.find((m) => m.id === id)?.name ?? "",
     beforeResult = results.find((m) => m.id === modeId)!,
     afterResult = designResults.find((m) => m.id === modeId)!,
-    beforeStages = stageLoss(before),
-    afterStages = stageLoss(after),
+    beforeStages = stageLoss(actualTime(before)),
+    afterStages = stageLoss(actualTime(after)),
+    beforeTime = recoveryTime(before),
+    afterTime = recoveryTime(after),
+    // 恢复时间折成整集群等效损失的比例：各级影响范围都是 100% 时就是模式的影响系数
+    scope = (time: number, equivalent: number, mode: FaultMode) =>
+      time > 0 ? equivalent / time : mode.impact,
+    beforeScope = scope(beforeTime, beforeResult.mttrHours, before),
+    afterScope = scope(afterTime, afterResult.mttrHours, after),
     beforeLadder = ladderOutcomes(before),
     afterLadder = ladderOutcomes(after),
     values = new Map(
-      stageValues(compare ? after : before).map((v) => [v.level, v] as const),
+      stageValues(actualTime(compare ? after : before)).map(
+        (v) => [v.level, v] as const,
+      ),
     ),
     changed = compare && JSON.stringify(before) !== JSON.stringify(after);
   const cell = (value: number) => (value > 0 ? duration(value) : "—");
@@ -966,7 +980,7 @@ export default function RecoveryChain({
       <p className="rw-hint">
         {before.kind === "slow"
           ? `亚健康不打断任务：先走亚健康检测（检出率 ${percent(before.coverage, 0)}，诊断 ${duration(before.detectHours)}；漏检的约 ${duration(before.lateDetectHours)} 后才发现），检出后快照 / 降载处置。处置完成之前性能下降，这段时间按性能损耗系数 ${percent(before.impact, 0)} 折算成损失。`
-          : "故障发生后沿恢复链从小到大走，前一级失败才走下一级。每一环的“概率 × 时间”相加，再加上发现故障的等待，就是单次等效损失；再乘故障频次和运行时间占比得到每周损失。"}
+          : "故障发生后沿恢复链从小到大走，前一级失败才走下一级。每一环的“概率 × 时间”相加，再加上发现故障的等待，就是单次恢复时间；这里的时间都是实际经过的时间，没有乘影响范围。"}
       </p>
       <div className="rw-chain-figures">
         <ChainFigure
@@ -991,11 +1005,11 @@ export default function RecoveryChain({
               <tr>
                 <th>环节</th>
                 <th>现状：概率 × 时间</th>
-                <th className="is-num">期望损失</th>
+                <th className="is-num">期望耗时</th>
                 {compare && (
                   <>
                     <th>设计后：概率 × 时间</th>
-                    <th className="is-num">期望损失</th>
+                    <th className="is-num">期望耗时</th>
                   </>
                 )}
                 <th>这一级值多少</th>
@@ -1038,14 +1052,18 @@ export default function RecoveryChain({
             <tfoot>
               {(
                 [
-                  [
-                    "单次等效损失" +
-                      (before.impact < 1 || after.impact < 1
-                        ? "（已乘影响系数）"
-                        : ""),
-                    duration(beforeResult.mttrHours),
-                    duration(afterResult.mttrHours),
-                  ],
+                  ["单次恢复时间", duration(beforeTime), duration(afterTime)],
+                  ...(beforeScope < 1 || afterScope < 1
+                    ? ([
+                        [
+                          before.kind === "slow"
+                            ? "× 性能损耗系数（处置完成前性能下降的比例）"
+                            : "× 影响范围（一次故障只影响这部分任务）",
+                          percent(beforeScope, 1),
+                          percent(afterScope, 1),
+                        ],
+                      ] as const)
+                    : []),
                   [
                     "× 故障频次（每连续运行一周）",
                     frequency(beforeResult.ratePerWeek),
@@ -1082,7 +1100,7 @@ export default function RecoveryChain({
         <p className="rw-hint">
           “这一级值多少”按{compare ? "设计后" : "现状"}
           的恢复链算：把这一级拿掉（成功率设为
-          0）后，单次等效损失会增加多少，等于 到达概率 × [成功率 ×
+          0）后，单次恢复时间会增加多少，等于 到达概率 × [成功率 ×
           成功所避免的后续时间 −
           本级耗时]。下面一行是盈亏平衡点：耗时不变时成功率至少做到多少，或成功率不变时耗时最多多长，这一级才不亏。写“反而多花”的级别，是成功率低于平衡点；写“做到
           100%

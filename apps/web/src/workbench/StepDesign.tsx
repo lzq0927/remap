@@ -26,6 +26,7 @@ import {
   measureLayers,
   measureParamNames,
   minimumDegrees,
+  NEGLIGIBLE_DROP,
   necessity,
   priorityPath,
   readParam,
@@ -901,7 +902,7 @@ function PathSection() {
     tooltip = useTooltip(),
     // 默认分两段：先组件级（升 MTBF），再系统级（降 MTTR、减少备卡冗余）；段内各项不分先后，平等分摊这一段的提升
     [order, setOrder] = useState<PathOrder>("equal");
-  // 只排已启用的措施，和上面打开的机制一一对应；没有提升的也列出来
+  // 只排已启用的措施；提升不足 0.05 pp 的（如现状已具备、参数不改进的机制）不画，只在图下注明
   const path = useMemo(
     () =>
       priorityPath(
@@ -936,7 +937,11 @@ function PathSection() {
     reached = path.reachedAt,
     count = path.steps.length;
   if (!count) return null;
-  const last = path.steps[count - 1],
+  const shown = path.steps.filter((s) => Math.abs(s.gain) >= NEGLIGIBLE_DROP),
+    hidden = path.steps.filter((s) => !shown.includes(s)),
+    shownIn = (layer: MeasureLayer) =>
+      shown.filter((s) => layerOf(s.category) === layer).length,
+    last = path.steps[count - 1],
     staged = order !== "gain",
     met = analysis.recommendation.kind === "met",
     // 按提升大小排时看前三步；分段时前三步只是组件级的，改看提升最大的三项
@@ -1009,7 +1014,8 @@ function PathSection() {
           {stages.segments.map((segment, index) => (
             <Fragment key={segment.layer}>
               {index > 0 && "；"}
-              <b>{measureLayerNames[segment.layer]}</b> {segment.count} 项，
+              <b>{measureLayerNames[segment.layer]}</b> {shownIn(segment.layer)}{" "}
+              项，
               {stageChange(segment)}，可用度{" "}
               <b>
                 {points(segment.to.availability - segment.from.availability)}
@@ -1025,7 +1031,7 @@ function PathSection() {
           每一段内各项措施不分先后：这一段的提升在段内各项之间平等分摊（对所有先后顺序取平均），各项相加等于这一段的提升；系统级在组件级全部做完的基础上算。占比最大的{" "}
           {top.length} 项（{top.map((s) => s.name).join("、")}）合计{" "}
           <b>{points(topGain)}</b>，占全部提升的{" "}
-          {percent(topGain / Math.max(total, 1e-9), 0)}。{count} 项全部做完到{" "}
+          {percent(topGain / Math.max(total, 1e-9), 0)}。全部做完到{" "}
           <b>{percent(last.availability)}</b>
           {met ? (
             "，达到目标。"
@@ -1046,7 +1052,7 @@ function PathSection() {
           {reached === null ? (
             <>
               {" "}
-              {count} 项全部做完到 <b>{percent(last.availability)}</b>
+              全部做完到 <b>{percent(last.availability)}</b>
               ，距目标 {percent(target)} 还差{" "}
               <b>{((target - last.availability) * 100).toFixed(2)} pp</b>
               ，差的部分见页面顶部的建议（先调参数，不够再加措施）。
@@ -1055,8 +1061,8 @@ function PathSection() {
             <>
               {" "}
               做到第 <b>{reached}</b> 项达标（
-              {percent(path.steps[reached - 1].availability)}），全部 {count}{" "}
-              项做完到 <b>{percent(last.availability)}</b>。
+              {percent(path.steps[reached - 1].availability)}），全部做完到{" "}
+              <b>{percent(last.availability)}</b>。
             </>
           )}
         </p>
@@ -1122,16 +1128,17 @@ function PathSection() {
           </span>
         </div>
         {path.steps.map((step, index) => {
+          const position = shown.indexOf(step);
+          if (position < 0) return null;
           const before = step.availability - step.gain,
-            flat = Math.abs(step.gain) < 5e-6,
             after = reached !== null && index >= reached,
             measure = measureOf(step.id);
           // 分段时，在每一段的第一项前面加一行小计
           const layer = layerOf(step.category),
             opens =
               staged &&
-              (index === 0 ||
-                layerOf(path.steps[index - 1].category) !== layer),
+              (position === 0 ||
+                layerOf(shown[position - 1].category) !== layer),
             segmentIndex = stages.segments.findIndex((s) => s.layer === layer),
             segment = stages.segments[segmentIndex];
           return (
@@ -1158,7 +1165,7 @@ function PathSection() {
                 role="row"
               >
                 <span role="cell" className="is-num">
-                  {index + 1}
+                  {position + 1}
                 </span>
                 <span role="rowheader" className="rw-path-name">
                   <b>{step.name}</b>
@@ -1168,13 +1175,6 @@ function PathSection() {
                       : "系统级 · " + measureCategoryNames[step.category]}
                     {measure && " · " + scopeText(model, measure)}
                   </small>
-                  {flat && (
-                    <small className="rw-path-note">
-                      {measure?.hold
-                        ? "现状已具备，参数不改进：留在方案里，不带来新的提升"
-                        : "没有带来提升"}
-                    </small>
-                  )}
                 </span>
                 {track(
                   <i
@@ -1194,7 +1194,7 @@ function PathSection() {
                           {step.name} ·{" "}
                           {staged
                             ? "在这一段里分摊到的提升"
-                            : `排在第 ${index + 1} 步的提升`}
+                            : `排在第 ${position + 1} 步的提升`}
                         </span>
                         <strong>
                           {percent(before)} → {percent(step.availability)}
@@ -1221,6 +1221,12 @@ function PathSection() {
           );
         })}
       </div>
+      {hidden.length > 0 && (
+        <p className="rw-hint">
+          提升不足 0.05 pp 的 {hidden.length} 项不在图里：
+          {hidden.map((s) => s.name).join("、")}。
+        </p>
+      )}
       {model.measures.some((m) => !m.enabled) && (
         <p className="rw-hint">
           没启用的措施不在这里
