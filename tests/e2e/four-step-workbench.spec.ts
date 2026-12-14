@@ -154,6 +154,12 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(lever.getByRole("row", { name: /^AICore/ })).toContainText(
     "缩短单次损失即可达标",
   );
+  // 第 2 步顶部只留故障频次、每周损失、现状可用度三张卡：不写亚健康次数，也不写单次等效损失
+  const stats = page.getByRole("region", { name: "系统现状" });
+  await expect(stats).toContainText("打断任务的故障，MTBF 17 分钟");
+  await expect(stats).toContainText("现状可用度59.82%");
+  await expect(stats).not.toContainText("亚健康");
+  await expect(stats).not.toContainText("单次等效损失");
   // 恢复链：进程重调度 → 弹性恢复 → CKPT 回滚 → 人工，每一环的概率和时间
   const chain = page.getByRole("region", { name: "恢复链与计算过程" });
   // 恢复链排在“各模块的目标与差距”前面；每一环的计算表收在恢复链图下面，点开才展开
@@ -229,7 +235,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 组合收益：两段内各项不分先后，平等分摊这一段的提升；小字写对哪些对象、故障模式生效
   const path = page.getByRole("region", { name: "组合收益路径" });
   await expect(path).toContainText(
-    "系统级高可用机制 6 项，单次等效损失 7.2 分钟 → 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
+    "系统级高可用机制 6 项，单次等效损失改进到 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
   );
   await expect(path).not.toContainText("漏检静默故障定期校验");
   await expect(path.getByRole("row", { name: /^5 容错组网/ })).toContainText(
@@ -373,12 +379,15 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(
     page.getByRole("article").filter({ hasText: "弹性恢复" }).first(),
   ).toContainText("+5.93 pp");
-  // 默认按“先组件级，后系统级”分两段，每段有小计；各段提升多少由模型算出
+  // 默认按“先组件级，后系统级”分两段，每段有小计；各段提升多少由模型算出。单次等效损失只写改进到多少
+  await expect(path).not.toContainText("7.2 分钟");
+  await expect(focusDefault).toContainText("单次等效损失改进到 68 秒");
+  await expect(focusDefault).not.toContainText("7.2 分钟");
   await expect(path).toContainText(
     "从现状 59.82% 出发，分 2 段做：组件级高可用 4 项，MTBF 17 分钟 → 51 分钟，可用度 +15.95 pp 到 75.77%",
   );
   await expect(path).toContainText(
-    "系统级高可用机制 6 项，单次等效损失 7.2 分钟 → 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
+    "系统级高可用机制 6 项，单次等效损失改进到 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
   );
   await expect(path).toContainText("第一段 · 组件级高可用（升 MTBF）");
   await expect(path).toContainText(

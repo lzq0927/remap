@@ -341,21 +341,14 @@ export default function StepAssess() {
 
   return (
     <div className="rw-stack">
-      <section className="rw-stats is-four" aria-label="系统现状">
+      <section className="rw-stats is-three" aria-label="系统现状">
         {[
           [
             "故障频次",
             frequency(system.ratePerWeek),
             system.slowRatePerWeek > 0
-              ? `打断任务的故障，MTBF ${duration(system.mtbfHours)}；另有亚健康 ${frequency(system.slowRatePerWeek)}`
+              ? `打断任务的故障，MTBF ${duration(system.mtbfHours)}`
               : `MTBF ${duration(system.mtbfHours)}`,
-          ],
-          [
-            "单次等效损失",
-            duration(system.mttrHours),
-            system.slowRatePerWeek > 0
-              ? "等效 MTTR：全部故障损失摊到每次中断上，含亚健康降速折算的损失"
-              : "等效 MTTR：平均每次故障损失的时间",
           ],
           [
             "每周损失",

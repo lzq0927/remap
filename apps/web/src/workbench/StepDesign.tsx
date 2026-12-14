@@ -894,7 +894,8 @@ const stageLever = (segment: Segment) =>
 const stageChange = (segment: Segment) =>
   segment.layer === "component"
     ? `MTBF ${duration(segment.from.mtbfHours)} → ${duration(segment.to.mtbfHours)}`
-    : `单次等效损失 ${duration(segment.from.mttrHours)} → ${duration(segment.to.mttrHours)}` +
+    : // 只写改进到多少：这一段的起点是组件级做完之后的值，不是现状
+      `单次等效损失改进到 ${duration(segment.to.mttrHours)}` +
       (reserveCut(segment)
         ? `，备卡冗余 ${percent(segment.from.reserve)} → ${percent(segment.to.reserve)}`
         : "");
@@ -2111,9 +2112,8 @@ function FocusSection() {
         <b>
           {points(result.component.availability - baseline.system.availability)}
         </b>
-        ；再做{measureLayerNames.system} {layerCount("system")} 项：单次等效损失{" "}
-        {duration(result.component.mttrHours)} →{" "}
-        {duration(result.all.mttrHours)}，可用度{" "}
+        ；再做{measureLayerNames.system} {layerCount("system")}{" "}
+        项：单次等效损失改进到 {duration(result.all.mttrHours)}，可用度{" "}
         <b>{points(result.availability - result.component.availability)}</b>。
         {must.length > 0 &&
           (met
