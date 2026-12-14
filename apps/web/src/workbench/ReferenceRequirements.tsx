@@ -1,43 +1,18 @@
 import { useState } from "react";
 import {
   calibrateBaseline,
-  novemberReferenceScenario,
   targetAtScale,
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import { NumberField, Disclosure } from "./ui";
-import { confirmAction, duration, percent } from "./format";
+import { duration, percent } from "./format";
 
 export default function ReferenceRequirements() {
   const { model, analysis, update } = useWorkbench(),
     [error, setError] = useState("");
   const r = model.requirements;
-  if (!r)
-    return (
-      <section className="rw-card" aria-label="已知现状与固定目标">
-        <div className="rw-card-head">
-          <h2>已知现状与固定目标：2026-11-19 约束研究场景</h2>
-          <button
-            className="rw-button"
-            onClick={() => {
-              if (
-                confirmAction(
-                  "载入后会用 2026-11-19 的约束研究场景替换当前任务的全部参数（故障模式、措施和目标）。继续？",
-                )
-              )
-                update((d) => Object.assign(d, novemberReferenceScenario()));
-            }}
-          >
-            载入本轮约束场景
-          </button>
-        </div>
-        <p className="rw-hint">
-          可选。那一轮研究的输入是域级的已知现状：50 万卡网络单独
-          63%、非网络合计 60%；系统目标 95%、网络 98%、供电与冷却
-          99.999%。载入后先冻结这些域级目标，再分配剩余预算，并按域现状反求未知的中断恢复时长。它使用当时的措施库和恢复参数，与当前默认场景是两套独立的输入。
-        </p>
-      </section>
-    );
+  // 没有域级要求的任务不显示这一节；约束研究场景从顶栏“更多操作”里载入
+  if (!r) return null;
   return (
     <section className="rw-card" aria-label="已知现状与固定目标">
       <h2>先固定已知约束，再分配剩余预算</h2>

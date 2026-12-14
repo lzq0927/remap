@@ -26,6 +26,7 @@ import {
   analyze,
   auditRecoveryRoute,
   correctRecoveryRoute,
+  novemberReferenceScenario,
   targetAtScale,
   targetFromCurve,
   type Analysis,
@@ -393,6 +394,24 @@ export default function Workbench({
                 >
                   恢复默认场景
                 </button>
+                {!model.requirements && (
+                  <button
+                    role="menuitem"
+                    title="2026-11-19 约束研究的输入：50 万卡网络单独 63%、非网络合计 60%；系统目标 95%、网络 98%、供电与冷却 99.999%。与默认场景是两套独立的输入"
+                    onClick={() => {
+                      if (
+                        confirmAction(
+                          "载入后会用 2026-11-19 的约束研究场景替换当前任务的全部参数（故障模式、措施和目标）。继续？",
+                        )
+                      )
+                        update((d) =>
+                          Object.assign(d, novemberReferenceScenario()),
+                        );
+                    }}
+                  >
+                    载入域级约束场景
+                  </button>
+                )}
                 {!isStatic && (
                   <button
                     role="menuitem"

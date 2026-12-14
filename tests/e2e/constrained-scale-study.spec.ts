@@ -18,7 +18,12 @@ test("固定域工作流：载入、分配、部件周损失、三线收益、�
   // 载入约束场景会替换当前任务的全部参数，界面先确认
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto("/?task=" + task.id);
-  await page.getByRole("button", { name: "载入本轮约束场景" }).click();
+  // 默认场景的第 1 步不再有“已知现状与固定目标”一节；约束场景从顶栏“更多操作”里载入
+  await expect(
+    page.getByRole("region", { name: "已知现状与固定目标" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "载入域级约束场景" }).click();
   const requirements = page.getByRole("region", { name: "已知现状与固定目标" });
   await expect(requirements).toContainText("63.00000%");
   await expect(requirements).toContainText("60.00000%");

@@ -737,7 +737,6 @@ export default function StepAllocate() {
           <ScaleTarget />
         </Fold>
       )}
-      {!model.requirements && <ReferenceRequirements />}
     </div>
   );
 }
