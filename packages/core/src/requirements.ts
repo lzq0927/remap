@@ -120,8 +120,8 @@ export function requirementResults(model: CoreModel) {
     };
   });
 }
-/** Fast scalar score only for search; reported availability remains the real system result. */
-export function goalEvaluator(model: CoreModel) {
+/** 综合得分拆成两部分：系统目标的达成比例，以及各固定域目标里最差的达成比例（没有固定域时为无穷大）。 */
+export function goalScores(model: CoreModel) {
   const system = createEvaluator(model),
     target = targetAtScale(model, model.scenario.cards);
   const domains = (model.requirements?.domains ?? [])
@@ -130,11 +130,21 @@ export function goalEvaluator(model: CoreModel) {
       value: createEvaluator(domainModel(model, d.moduleIds)),
       target: domainTargetAtScale(model, d.targetAvailability!),
     }));
-  return (enabled: ReadonlySet<string>) =>
-    Math.min(
-      system(enabled) / target,
+  return (enabled: ReadonlySet<string>) => ({
+    system: system(enabled) / target,
+    domains: Math.min(
+      Infinity,
       ...domains.map((d) => d.value(enabled) / d.target),
-    );
+    ),
+  });
+}
+/** Fast scalar score only for search; reported availability remains the real system result. */
+export function goalEvaluator(model: CoreModel) {
+  const scores = goalScores(model);
+  return (enabled: ReadonlySet<string>) => {
+    const value = scores(enabled);
+    return Math.min(value.system, value.domains);
+  };
 }
 
 /** 恢复链的期望耗时：各级“到达概率 × 时间”之和，不含检测与回滚重算，未乘影响系数。 */

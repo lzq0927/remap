@@ -26,6 +26,7 @@ import {
   measureLayers,
   measureParamNames,
   minimumDegrees,
+  necessity,
   priorityPath,
   readParam,
   shapley,
@@ -235,7 +236,7 @@ export default function StepDesign() {
             </strong>
             <p>
               {recommendation.removable.length
-                ? `下面任意一项单独去掉后仍能达标，可作为余量或精简对象：${recommendation.removable.map(nameOf).join("、")}。`
+                ? `余量在这几项上：只去掉其中一项仍能达标（不能同时去掉多项）：${recommendation.removable.map(nameOf).join("、")}。`
                 : "已启用的措施缺一不可，去掉任何一项都会低于目标。"}
               　下一步用独立仿真验证。
             </p>
@@ -2027,13 +2028,12 @@ function SweetSection() {
 function FocusSection() {
   const { model, analysis } = useWorkbench(),
     { recommendation, baseline } = analysis;
+  // 评估的对象是当前启用的这组措施；一项都没启用时才看推荐补充的那几项
   const ids = useMemo(() => {
-    const add = new Set(
-      recommendation.kind === "met" ? [] : recommendation.add,
-    );
-    return model.measures
-      .filter((m) => m.enabled || add.has(m.id))
-      .map((m) => m.id);
+    const enabled = model.measures.filter((m) => m.enabled).map((m) => m.id);
+    if (enabled.length || recommendation.kind === "met") return enabled;
+    const add = new Set(recommendation.add);
+    return model.measures.filter((m) => add.has(m.id)).map((m) => m.id);
   }, [model, recommendation]);
   const result = useMemo(() => {
     const share = shapley(model, ids);
@@ -2041,6 +2041,7 @@ function FocusSection() {
       share: share.values,
       exact: share.exact,
       minimum: minimumDegrees(model, ids),
+      need: new Map(necessity(model, ids).map((n) => [n.id, n])),
       availability: createEvaluator(model)(new Set(ids)),
       // 先做这组里的组件级措施（升 MTBF）时的状态，以及全部做完时的状态
       component: assess(
@@ -2068,13 +2069,16 @@ function FocusSection() {
     total = result.availability - baseline.system.availability,
     layerCount = (layer: MeasureLayer) =>
       rows.filter((m) => layerOf(m.category) === layer).length,
-    top = rows.slice(0, 3),
-    topGain = top.reduce((sum, m) => sum + result.share.get(m.id)!, 0),
+    must = rows.filter((m) => result.need.get(m.id)!.must),
+    spare = rows.length - must.length,
+    mustOnly = must.length
+      ? createEvaluator(model)(new Set(must.map((m) => m.id)))
+      : baseline.system.availability,
     pending = rows.filter((m) => !m.enabled).length;
   return (
     <section className="rw-card" aria-label="重点措施结论">
       <div className="rw-card-head">
-        <h2>结论：重点做哪几项，做到什么程度</h2>
+        <h2>结论：哪几项必须做，做到什么程度</h2>
         <Status tone={met ? "good" : "bad"}>
           {met ? "这组措施可达 " : "这组措施只能到 "}
           {percent(result.availability)}
@@ -2095,10 +2099,23 @@ function FocusSection() {
         ；再做{measureLayerNames.system} {layerCount("system")} 项：单次等效损失{" "}
         {duration(result.component.mttrHours)} →{" "}
         {duration(result.all.mttrHours)}，可用度{" "}
-        <b>{points(result.availability - result.component.availability)}</b>
-        。按分摊贡献最大的 {top.length} 项是
-        {top.map((m) => `“${m.name}”`).join("、")}，合计占总提升的{" "}
-        {total > 1e-9 ? percent(topGain / total, 0) : "—"}。
+        <b>{points(result.availability - result.component.availability)}</b>。
+        {must.length > 0 &&
+          (met
+            ? `逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项都会跌破目标` +
+              (spare ? `；其余 ${spare} 项单独去掉仍达标，可作为余量。` : "。")
+            : `这组措施做足也还差 ${((target - result.availability) * 100).toFixed(2)} pp，没有余量。逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项差距都会拉大` +
+              (spare ? `；其余 ${spare} 项去掉后几乎不变。` : "。"))}
+        {must.length > 0 && must.length < rows.length && (
+          <>
+            只做必须做的这 {must.length} 项可到 <b>{percent(mustOnly)}</b>
+            ，占总提升的{" "}
+            {total > 1e-9
+              ? percent((mustOnly - baseline.system.availability) / total, 0)
+              : "—"}
+            。
+          </>
+        )}
       </p>
       <div className="rw-table-wrap">
         <table className="rw-table">
@@ -2108,7 +2125,7 @@ function FocusSection() {
               <th>措施</th>
               <th>作用对象</th>
               <th>计划做到</th>
-              <th>最低要求</th>
+              <th>是否必须做</th>
               <th className="is-num">贡献</th>
               <th>证据</th>
               <th>状态</th>
@@ -2119,6 +2136,7 @@ function FocusSection() {
               const effect = measure.effects[0],
                 base = baseValue(model, measure, effect.param),
                 minimum = result.minimum.get(measure.id),
+                need = result.need.get(measure.id)!,
                 sign = higherIsBetter(effect.param) ? "≥" : "≤";
               return (
                 <tr key={measure.id}>
@@ -2153,26 +2171,38 @@ function FocusSection() {
                     )}
                   </td>
                   <td>
-                    {minimum === null || minimum === undefined ? (
-                      <span className="rw-muted">组合未达标，需全部做足</span>
-                    ) : minimum <= 1e-6 ? (
-                      <span className="rw-muted">可作为余量</span>
+                    {need.reason === "none" ? (
+                      <span className="rw-muted">去掉后几乎不变</span>
+                    ) : need.reason === "margin" ? (
+                      <>
+                        <span className="rw-muted">可作为余量</span>
+                        <small className="rw-focus-min">
+                          去掉后 {percent(need.without)}，仍达标
+                        </small>
+                      </>
                     ) : (
                       <>
-                        兑现 ≥ {percent(minimum, 0)}
-                        {base !== null && effect.op !== "add" && (
-                          <small className="rw-focus-min">
-                            即 {sign}{" "}
-                            {formatParam(
-                              effect.param,
-                              applyEffect(
-                                effect,
-                                base,
-                                measure.applicability * minimum,
-                              ),
+                        <b className="rw-must">必须做</b>
+                        <small className="rw-focus-min">
+                          去掉后 {percent(need.without)}（{points(-need.drop)}）
+                          {minimum !== null &&
+                            minimum !== undefined &&
+                            minimum > 1e-6 && (
+                              <>
+                                ；至少兑现 {percent(minimum, 0)}
+                                {base !== null &&
+                                  effect.op !== "add" &&
+                                  `，即 ${sign} ${formatParam(
+                                    effect.param,
+                                    applyEffect(
+                                      effect,
+                                      base,
+                                      measure.applicability * minimum,
+                                    ),
+                                  )}`}
+                              </>
                             )}
-                          </small>
-                        )}
+                        </small>
                       </>
                     )}
                   </td>
@@ -2195,8 +2225,10 @@ function FocusSection() {
       </div>
       <p className="rw-hint">
         优先级按 Shapley
-        贡献从大到小排列，各项贡献相加等于这组措施的总提升。“最低要求”是其余各项按计划兑现时，这一项的效果至少兑现多少仍能达标：比例越接近
-        100%，越没有打折的余地，越要重点保证；“可作为余量”表示去掉它仍达标。
+        贡献从大到小排列，各项贡献相加等于这组措施的总提升。“是否必须做”由逐项重新评估得到：只去掉这一项、其余照做，看系统可用度掉到多少。这组措施能达标时，去掉后跌破目标的必须做，仍达标的可作为余量；“至少兑现”是其余各项按计划兑现时，这一项的效果最少兑现多少仍能达标，比例越接近
+        100%
+        越没有打折的余地。这组措施做足也不达标时没有余量，去掉后可用度会下降的都必须做（下降不到
+        0.05 pp 的不算）。
         {!result.exact && "措施较多，贡献采用固定种子的抽样估计。"}
       </p>
     </section>

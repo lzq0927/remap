@@ -11,7 +11,7 @@ import {
   type MeasureLayer,
 } from "./model";
 import { applyMeasures, assess, createEvaluator } from "./assess";
-import { goalEvaluator, targetAtScale } from "./requirements";
+import { goalEvaluator, goalScores, targetAtScale } from "./requirements";
 
 const enabledIds = (model: CoreModel) =>
   model.measures.filter((m) => m.enabled).map((m) => m.id);
@@ -792,6 +792,52 @@ export function minimumDegrees(model: CoreModel, ids: string[]) {
     result.set(id, high);
   }
   return result;
+}
+
+/** 去掉后可用度下降不到这么多的，视为去掉也没有影响（0.05 个百分点，即一位小数下看不出来）。 */
+export const NEGLIGIBLE_DROP = 0.0005;
+export type Necessity = {
+  id: string;
+  /** 只去掉这一项、其余照做时的系统可用度。 */
+  without: number;
+  /** 去掉这一项后系统可用度下降多少。 */
+  drop: number;
+  /** 是否必须做。 */
+  must: boolean;
+  /**
+   * 判断依据：target 去掉后跌破目标；gap 方案本身未达标、没有余量，去掉后差距拉大；
+   * margin 去掉后仍达标；none 去掉后几乎不变。
+   */
+  reason: "target" | "gap" | "margin" | "none";
+};
+/**
+ * 哪些措施必须做：逐项“只去掉这一项、其余照做”重新评估。
+ * - 这组措施做足能达标（系统目标和各固定域目标都满足）：去掉后不再达标的必须做，仍达标的是余量；
+ * - 这组措施做足也不达标：方案本身没有余量，去掉后会让系统可用度下降或让原本达标的固定域不再达标的都必须做，
+ *   下降不到 0.05 个百分点的不算。
+ */
+export function necessity(model: CoreModel, ids: string[]): Necessity[] {
+  const scores = goalScores(model),
+    system = createEvaluator(model),
+    set = new Set(ids),
+    full = system(set),
+    fullScores = scores(set),
+    met = fullScores.system >= 1 && fullScores.domains >= 1;
+  return ids.map((id) => {
+    const rest = new Set(set);
+    rest.delete(id);
+    const without = system(rest),
+      drop = full - without,
+      restScores = scores(rest);
+    if (met) {
+      const must = restScores.system < 1 || restScores.domains < 1;
+      return { id, without, drop, must, reason: must ? "target" : "margin" };
+    }
+    const must =
+      drop >= NEGLIGIBLE_DROP ||
+      (fullScores.domains >= 1 && restScores.domains < 1);
+    return { id, without, drop, must, reason: must ? "gap" : "none" };
+  });
 }
 
 /**

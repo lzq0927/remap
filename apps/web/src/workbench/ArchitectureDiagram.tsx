@@ -1194,7 +1194,7 @@ export default function ArchitectureDiagram({
                 装在 L1 ↔ L2 及出口链路的两端
               </T>
               <T x={776} y={572} size={11.5} fill={muted}>
-                标注的是保护后仍会打断任务的失效
+                频次含降速的亚健康（不打断任务）
               </T>
             </Hit>
             {/* 图例 */}

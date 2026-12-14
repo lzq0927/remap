@@ -12,6 +12,7 @@ import {
   measureLayerNames,
   measureParamNames,
   minimumDegrees,
+  necessity,
   priorityPath,
   readParam,
   recoveryLevelNames,
@@ -905,6 +906,9 @@ export function buildBrief(
       ? `备卡冗余 ${percent(afterComponent.reserve)} → ${percent(after.reserve)}`
       : "",
     minimum = minimumDegrees(model, [...enabledIds]),
+    // 逐项“只去掉这一项、其余照做”重新评估，得到哪些必须做
+    need = new Map(necessity(model, [...enabledIds]).map((n) => [n.id, n])),
+    mustList = byShare.filter((m) => need.get(m.id)?.must),
     potential = layerPotential(model),
     nameOf = (id: string) =>
       model.measures.find((m) => m.id === id)?.name ?? id,
@@ -2237,15 +2241,19 @@ export function buildBrief(
           color: without >= target ? C.green : C.bad,
         };
       }),
-      fatal = critical.filter(
-        (m) => after.availability - share.get(m.id)!.marginal < target,
-      ),
       half = (WIDTH - 0.4) / 2;
     add(
-      met && fatal.length
-        ? `哪些必须做：去掉这 ${fatal.length} 项中的任何一项都会跌破目标`
-        : "各措施的贡献，以及去掉任何一项的后果",
-      `左图把总提升 ${points(totalGain)} 按 Shapley 值分摊到各项措施；右图是“只去掉这一项、其余照做”系统可用度会掉到多少。`,
+      !mustList.length
+        ? "各措施的贡献，以及去掉任何一项的后果"
+        : met
+          ? `哪些必须做：去掉这 ${mustList.length} 项中的任何一项都会跌破目标`
+          : `哪些必须做：方案没有余量，去掉这 ${mustList.length} 项中的任何一项差距都会拉大`,
+      `左图把总提升 ${points(totalGain)} 按 Shapley 值分摊到各项措施；右图是“只去掉这一项、其余照做”系统可用度会掉到多少。` +
+        (mustList.length
+          ? met
+            ? "去掉后跌破目标的必须做。"
+            : `当前方案 ${percent(after.availability)}，本身还差 ${((target - after.availability) * 100).toFixed(2)} pp，去掉后可用度会下降的都必须做（下降不到 0.05 pp 的不算）。`
+          : ""),
       [
         text(LEFT, TOP - 0.02, half, 0.3, "各措施的分摊贡献（百分点）", 12.5, {
           bold: true,
@@ -2297,10 +2305,12 @@ export function buildBrief(
         base = baseValue(model, m, effect.param),
         floor =
           degree === null || degree === undefined
-            ? "方案未达标，需全部做足"
+            ? need.get(m.id)?.must
+              ? `必须做（去掉后 ${points(-need.get(m.id)!.drop)}）`
+              : "去掉后几乎不变"
             : degree <= 1e-6
               ? "可作为余量"
-              : `兑现 ≥ ${percent(degree, 0)}` +
+              : `必须做，兑现 ≥ ${percent(degree, 0)}` +
                 (base !== null && effect.op !== "add"
                   ? `（${higherIsBetter(effect.param) ? "≥" : "≤"} ${paramText(effect.param, applyEffect(effect, base, m.applicability * degree))}）`
                   : "");
@@ -2310,7 +2320,8 @@ export function buildBrief(
         layerName(m),
         effectSummary(model, m) +
           (m.effects.length > 1 ? ` 等 ${m.effects.length} 项` : ""),
-        degree !== null && degree !== undefined && degree > 0.9
+        (degree !== null && degree !== undefined && degree > 0.9) ||
+        ((degree === null || degree === undefined) && need.get(m.id)?.must)
           ? { text: floor, bold: true, color: C.bad }
           : floor,
         points(share.get(m.id)!.shapley),
@@ -2325,7 +2336,9 @@ export function buildBrief(
             .slice(0, 3)
             .map((m) => `“${m.name}”`)
             .join("、")}几乎没有打折余地，是立项后要重点保证的指标。`
-        : "“最低要求”是其余各项按计划兑现时，这一项至少要兑现多少仍能达标；比例越接近 100%，越没有打折的余地。",
+        : met
+          ? "“最低要求”是其余各项按计划兑现时，这一项至少要兑现多少仍能达标；比例越接近 100%，越没有打折的余地。"
+          : `当前方案做足也还差 ${((target - after.availability) * 100).toFixed(2)} pp，没有余量：逐项去掉重新评估，去掉后可用度会下降的 ${mustList.length} 项都必须做足。`,
       [
         {
           t: "table",
@@ -2333,7 +2346,7 @@ export function buildBrief(
           y: TOP,
           w: WIDTH,
           colW: [0.55, 2.35, 1.45, 3.15, 2.6, 0.95, 1.08],
-          head: ["#", "措施", "层级", "计划做到", "最低要求", "贡献", "证据"],
+          head: ["#", "措施", "层级", "计划做到", "是否必须做", "贡献", "证据"],
           rows,
           size: 10.5,
           align: ["center", "left", "left", "left", "left", "right", "left"],

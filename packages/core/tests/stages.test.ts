@@ -20,7 +20,7 @@ import {
 
 /**
  * 达标的参考方案：默认场景再启用“漏检静默故障定期校验”。
- * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 93.9%。
+ * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 94.7%。
  */
 function metModel() {
   const model = defaultCoreModel();
@@ -129,7 +129,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
     // 设计后：弹性恢复 60 秒、99% 成功且成功即恢复，后面要花的时间只有约 63 秒；
     // 进程重调度成功一次要 240 秒，比直接交给弹性恢复还慢，成功率做到 100% 也不划算
     expect(level(design, "process").value).toBeLessThan(0);
-    expect(level(design, "process").value).toBeCloseTo(-0.0071, 3);
+    expect(level(design, "process").value).toBeCloseTo(-0.0056, 3);
     expect(level(design, "process").breakevenSuccess).toBeNull();
     expect(level(design, "process").breakevenTimeFactor).toBeCloseTo(0.264, 2);
     expect(level(design, "process").structural).toBe(false);
@@ -138,7 +138,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
       breakevenSuccess: 0,
       structural: false,
     });
-    expect(level(design, "elastic").value).toBeCloseTo(0.0306, 3);
+    expect(level(design, "elastic").value).toBeCloseTo(0.0244, 3);
     expect(level(design, "elastic").value).toBeGreaterThan(
       level(design, "restart").value,
     );

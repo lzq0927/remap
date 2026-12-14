@@ -18,7 +18,7 @@ import {
 
 /**
  * 达标的参考方案：默认场景再启用“漏检静默故障定期校验”。
- * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 93.9%。
+ * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 94.7%。
  */
 function metModel() {
   const model = defaultCoreModel();
@@ -178,7 +178,7 @@ describe("阶段节省与MTBF单项收益审计", () => {
       analyze(current).design.system.availability,
       12,
     );
-    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0306, 3);
+    expect(fixedDesign - without(fixed)).toBeCloseTo(0.0244, 3);
     expect(fixedDesign).toBeGreaterThan(oldDesign + 0.02);
   });
 });
