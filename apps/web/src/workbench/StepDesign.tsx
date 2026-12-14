@@ -67,6 +67,7 @@ import {
   duration,
   hours,
   percent,
+  percentAgainst,
   points,
   scale,
 } from "./format";
@@ -2177,14 +2178,15 @@ function FocusSection() {
                       <>
                         <span className="rw-muted">可作为余量</span>
                         <small className="rw-focus-min">
-                          去掉后 {percent(need.without)}，仍达标
+                          去掉后 {percentAgainst(need.without, target)}，仍达标
                         </small>
                       </>
                     ) : (
                       <>
                         <b className="rw-must">必须做</b>
                         <small className="rw-focus-min">
-                          去掉后 {percent(need.without)}（{points(-need.drop)}）
+                          去掉后 {percentAgainst(need.without, target)}（
+                          {points(-need.drop)}）
                           {minimum !== null &&
                             minimum !== undefined &&
                             minimum > 1e-6 && (

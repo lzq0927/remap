@@ -13,6 +13,17 @@ export const percent = (value: number, digits?: number) => {
     precision++;
   return (value * 100).toFixed(precision) + "%";
 };
+/** 和目标比高低时用：两位小数下与目标看不出差别、实际又不相等时，加位到能看出高低为止（最多四位）。 */
+export const percentAgainst = (value: number, target: number) => {
+  let digits = 2;
+  while (
+    digits < 4 &&
+    value !== target &&
+    percent(value, digits) === percent(target, digits)
+  )
+    digits++;
+  return percent(value, digits);
+};
 /** 百分点差值，带正负号。 */
 export const points = (value: number, digits = 2) =>
   (value >= 0 ? "+" : "−") + Math.abs(value * 100).toFixed(digits) + " pp";

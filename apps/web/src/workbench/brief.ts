@@ -25,7 +25,15 @@ import {
   type VerificationResult,
 } from "../../../../packages/core/src/index";
 import { applyEffect, baseValue, formatParam, isRatio } from "./helpers";
-import { duration, frequency, hours, percent, points, scale } from "./format";
+import {
+  duration,
+  frequency,
+  hours,
+  percent,
+  percentAgainst,
+  points,
+  scale,
+} from "./format";
 
 /**
  * 汇报页的内容模型：每页是一组画在 13.333 × 7.5 英寸画布上的图元。
@@ -2237,7 +2245,7 @@ export function buildBrief(
         return {
           name: m.name,
           value: without,
-          label: `${percent(without)}（${points(-share.get(m.id)!.marginal)}）`,
+          label: `${percentAgainst(without, target)}（${points(-share.get(m.id)!.marginal)}）`,
           color: without >= target ? C.green : C.bad,
         };
       }),
@@ -2429,11 +2437,14 @@ export function buildBrief(
           `互补最强的是“${nameOf(synergy.a)}”和“${nameOf(synergy.b)}”（${points(synergy.value)}）`,
       ]
         .filter(Boolean)
-        .join("；");
+        .join("；"),
+      // 起点和终点在一位小数下看不出差别时（如 95.98% → 96.01%）写到两位
+      sweetDigits =
+        percent(route.from, 1) === percent(route.availability, 1) ? 2 : 1;
     add(
       route.direction === "up"
         ? route.reached
-          ? `设计甜点：${summary}，可从 ${percent(route.from, 1)} 提到 ${percent(route.availability, 1)}，达到稳健目标`
+          ? `设计甜点：${summary}，可从 ${percent(route.from, sweetDigits)} 提到 ${percent(route.availability, sweetDigits)}，达到稳健目标`
           : `设计甜点：措施库做足并加码也只到 ${percent(route.availability, 1)}，离稳健目标还差 ${((route.robust - route.availability) * 100).toFixed(2)} pp`
         : route.direction === "down"
           ? route.moves.length

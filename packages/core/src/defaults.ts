@@ -12,25 +12,28 @@ const seconds = (value: number) => value / 3600;
 /**
  * 默认场景的来源：
  * - 故障频次与构成（用户 2026-12-13 给定）：现状 MTBF 17 分钟，只数打断任务的故障（中断类 + 静默），约 593 次/周。
- *   给定占比的那份“全部故障”（约 605 次/周，不含下面的光链路亚健康）里：中断类的光模块光链路故障占 51%（约 309 次/周，每卡 3673 FIT），
- *   HBM 占 15%（约 91 次/周，每卡 1080 FIT），NPU 其余部分占 14%（约 85 次/周，每卡 1008 FIT；用户 2026-12-14 更正），
- *   亚健康占 2%（约 12 次/周），静默占 1.4%（约 8.5 次/周），剩下的 16.6%（约 100 次/周）是其余中断类故障。各项的 FIT 都由占比和 MTBF 算出。
- * - 光模块光链路合计 460 次/周，含亚健康（用户 2026-12-14 给定）：打断任务的部分仍按 51% 算（约 309 次/周），
- *   其余约 151 次/周记为光链路亚健康（不打断任务，检出并处置之前性能下降），合计每卡 5476 FIT；Hi-One 下一代光模块把两部分
- *   按同一比例降到合计每卡 50 FIT（4.2 次/周）。这样亚健康合计约 164 次/周，占全部事件约 22%，与“亚健康占 2%”不能同时成立：
- *   这里把 2% 理解为光链路以外的亚健康，待用户核对。用户另给过“HBM、NPU 其余部分各 850 FIT（71 次/周）”，
- *   与占比和 17 分钟不能同时成立，以占比和 MTBF 为准。
- * - 静默故障：占全部故障 1.4%，其中 AICore 占 85%，折合 AICore 每周约 7.2 次；检出率 90%、漏检后 48 小时才发现，
- *   每运行一周约损失 12 小时（用户给的是 14 小时/周）。AICore 压测消减 60%（用户 2026-12-13 确认）、在线压测再减 10%、
- *   检出率提到 95% 之后，每运行一周还剩约 2.0 小时；用户给的“降到 0.6 小时/周”还差约 4 倍，正好是“漏检后 48 小时才发现”
- *   缩到 12 小时的幅度。这部分能力（漏检后的定期校验，12 小时为设计假设）按用户 2026-12-14 的要求并入“静默故障在线检测”，
- *   不再单列一项措施：AICore 静默故障每运行一周降到约 0.5 小时，默认方案到约 95.9%。
+ *   给定占比的那份“全部故障”（约 605 次/周，不含下面的光链路亚健康）里：中断类的光模块光链路故障占 51%（308.6 次/周，每卡 3673 FIT），
+ *   NPU 其余部分占 14%（约 85 次/周，每卡 1008 FIT），亚健康占 2%（约 12 次/周），静默占 1.4%（约 8.5 次/周）。
+ * - 做完组件级，MTBF 从 17 分钟改进到 51 分钟（用户 2026-12-14 给定）：光模块和 HBM 两项只能到约 41 分钟，其余要靠 AICore 压测
+ *   （消减 60%）同时筛掉 NPU 其余部分里与 AICore 相关的运行中断。NPU 其余部分因此拆成两个故障模式：与 AICore 相关的占 68%
+ *   （约 58 次/周，由 51 分钟反推，待核实），其余 32%；51 分钟是模型按这个拆分算出来的。
+ * - HBM：每卡 850 FIT、71 次/周，新纠错技术后 29 次/周（用户 2026-12-14 给定），不再按“占 15%”折算（那样是 1080 FIT、91 次/周）。
+ *   850 FIT 相当于占约 11.8%；MTBF 17 分钟不变，差出来的约 19 次/周并入其余中断类故障（由 16.6% 变为约 19.8%，约 120 次/周）。
+ *   在线压测不再作用于 HBM：71 → 29 次/周正好是纠错技术的 60%，再叠加在线压测的 10% 就成了约 26 次/周。
+ * - 光模块光链路：现状合计 460 次/周，含亚健康（用户 2026-12-14 给定并再次确认）：打断任务的部分按 51% 算（308.6 次/周），
+ *   其余约 151 次/周记为光链路亚健康（不打断任务，检出并处置之前性能下降），合计每卡 5476 FIT。
+ *   改进后 6.3 次/周（用户 2026-12-14 给定）：新组网每卡只配 1.5 个光模块（现状 8 个），Hi-One 每个 50 FIT，所以每卡 75 FIT；
+ *   打断任务和亚健康两部分按同一比例下降（约 4.2 + 2.1 次/周）。现状打断任务的部分折合每个光模块约 459 FIT。
+ *   这样亚健康合计约 164 次/周，占全部事件约 22%，与“亚健康占 2%”不能同时成立：这里把 2% 理解为光链路以外的亚健康，待用户核对。
+ * - 静默故障：占全部故障 1.4%，其中 AICore 占 85%，折合 AICore 每周约 7.2 次；检出率 90%、漏检后 48 小时才发现。
+ *   AICore 压测消减 60%（用户 2026-12-13 确认）、在线压测再减 10%，检出率提到 95%，漏检后的定期校验把发现时间从 48 小时
+ *   缩到 12 小时（设计假设；按用户 2026-12-14 的要求并入“静默故障在线检测”）。用户 2026-12-14 给定 AICore 每周损失 10.5 小时 → 0.65 小时：
+ *   现状的 10.5 小时用来反推静默故障的影响范围（41.5%），改进后的 0.65 小时是模型算出来的，与给定值一致。
  * - 亚健康：不中断任务，走亚健康检测（检出率 0.8；性能异常诊断小时级，网络异常诊断 10 分钟），检出并处置之前性能下降，
  *   按性能损耗系数 0.1 折算成损失（用户给定）；漏检的按 4 小时后才发现（假设）。光链路以外的亚健康合计占全部故障 2%，
  *   内部按性能异常 60%、网络异常 35%、散热异常 5% 拆分（假设）。
- * - 影响范围：恢复链参数不变时，一次故障打断全集群算出来的可用度远低于 60%；用户给定现状略低于 60%，
- *   由此反推一次故障平均只打断全集群约三分之一（32.7%）的在跑算力。属反推值，待核实。
- *   （计入光链路亚健康约 151 次/周之前这个反推值是 41.5%：亚健康分走了一部分现状损失。）
+ * - 影响范围：恢复链参数不变时，一次故障打断全集群算出来的可用度远低于 60%。两个值都是反推的，待核实：
+ *   静默故障 41.5%（由 AICore 每周损失 10.5 小时反推），中断类故障 29.8%（由现状略低于 60% 反推）。
  * - 备卡冗余：为容错预留的备卡占比，现状约 13%，容错组网（降级调度的颗粒度 128 卡 → 8 卡）后约 1.8%（用户 2026-12-13 给定）。
  * - 机房供配电：目标 99.999%（用户 2026-12-13 确认），现状达不到。现状用户没有给，示例按约 5 年一遇、恢复 4 小时计（99.991%）；
  *   默认方案里补了“机房双路市电与后备电源”（本工作台补充，待确认），降到约 50 年一遇（99.999%）。
@@ -44,31 +47,44 @@ const REFERENCE_CARDS = 500000;
 /** 全系统每周发生的次数折合的每卡 FIT。 */
 const fitAtWeekly = (events: number) =>
   (events * 1e9) / (168 * REFERENCE_CARDS);
+/** 每卡 FIT 折合的全系统每周次数。 */
+const weeklyAtFit = (fit: number) => (fit * 168 * REFERENCE_CARDS) / 1e9;
 // 故障频次与构成（用户 2026-12-13 给定）：现状 MTBF 17 分钟，只数打断任务的故障（中断类 + 静默）。
-// 给定占比的那份“全部故障”（不含光链路亚健康）里：中断类的光模块光链路故障占 51%，HBM 占 15%，NPU 其余部分占 14%，
-// 光链路以外的亚健康占 2%，静默占 1.4%，
-// 剩下的 16.6% 是其余中断类故障。
+// 给定占比的那份“全部故障”（不含光链路亚健康）里：中断类的光模块光链路故障占 51%，NPU 其余部分占 14%，
+// 光链路以外的亚健康占 2%，静默占 1.4%；
+// HBM 直接给定每卡 850 FIT（用户 2026-12-14），约 71 次/周，占 11.8%；剩下的约 19.8% 是其余中断类故障。
 const MTBF_MINUTES = 17;
 const INTERRUPT_WEEKLY = (168 * 60) / MTBF_MINUTES;
 const OPTICAL_SHARE = 0.51;
-const HBM_SHARE = 0.15;
 const NPU_SHARE = 0.14;
 const SLOW_SHARE = 0.02;
 const SDC_SHARE = 0.014;
-const REST_SHARE =
-  1 - OPTICAL_SHARE - HBM_SHARE - NPU_SHARE - SLOW_SHARE - SDC_SHARE;
 /** 给定占比的那份“全部故障”每周的次数（不含光链路亚健康）：打断任务的占 98%。 */
 const ALL_WEEKLY = INTERRUPT_WEEKLY / (1 - SLOW_SHARE);
+// HBM 不可纠正错误：每卡 850 FIT（用户 2026-12-14 给定），全集群约 71 次/周。
+const HBM_FIT = 850;
+const HBM_SHARE = weeklyAtFit(HBM_FIT) / ALL_WEEKLY;
+const REST_SHARE =
+  1 - OPTICAL_SHARE - HBM_SHARE - NPU_SHARE - SLOW_SHARE - SDC_SHARE;
 const OPTICAL_FIT = fitAtWeekly(ALL_WEEKLY * OPTICAL_SHARE);
 // 光模块光链路故障合计 460 次/周，含亚健康（用户 2026-12-14 给定）：打断任务的那部分按上面的 51% 算（约 309 次/周），
 // 剩下的约 151 次/周是光链路亚健康（误码、抖动后降速，不打断任务）。这部分不在上面那 2% 的亚健康里。
 const OPTICAL_ALL_WEEKLY = 460;
 const OPTICAL_ALL_FIT = fitAtWeekly(OPTICAL_ALL_WEEKLY);
 const OPTICAL_SLOW_FIT = OPTICAL_ALL_FIT - OPTICAL_FIT;
-// 下一代光模块把光模块与光链路（含亚健康）做到每卡 50 FIT（4.2 次/周）。
-const OPTICAL_NEXT_FIT = 50;
-const HBM_FIT = fitAtWeekly(ALL_WEEKLY * HBM_SHARE);
+// 现状每卡配 8 个光模块：打断任务的部分每卡 3673 FIT，折合每个光模块约 459 FIT（含亚健康是每卡 5476 FIT、每个约 685 FIT）。
+// 新组网每卡配 1.5 个光模块，Hi-One 下一代光模块每个 50 FIT，所以每卡 75 FIT（含亚健康，6.3 次/周；用户 2026-12-14 给定）。
+const OPTICAL_PER_CARD = 8;
+const OPTICAL_PER_CARD_NEXT = 1.5;
+const OPTICAL_MODULE_NEXT_FIT = 50;
+const OPTICAL_NEXT_FIT = OPTICAL_MODULE_NEXT_FIT * OPTICAL_PER_CARD_NEXT;
 const NPU_FIT = fitAtWeekly(ALL_WEEKLY * NPU_SHARE);
+// NPU 其余部分的运行中断里，与 AICore 相关、压测能筛掉的那一部分的占比。用户 2026-12-14 给定“做完组件级，MTBF 从 17 分钟
+// 改进到 51 分钟”：光模块和 HBM 两项只能到约 41 分钟，差的部分要由 AICore 压测（消减 60%）同时作用在 NPU 的运行中断上补齐；
+// 68% 由 51 分钟反推，待核实（整块都算是约 55 分钟）。
+const NPU_CORE_SHARE = 0.68;
+const NPU_CORE_FIT = NPU_FIT * NPU_CORE_SHARE;
+const NPU_OTHER_FIT = NPU_FIT - NPU_CORE_FIT;
 const REST_FIT = fitAtWeekly(ALL_WEEKLY * REST_SHARE);
 // 光链路以外的亚健康：合计占 2%（约 12 次/周）。内部怎么分用户没有给，按性能异常 60%、网络异常 35%、散热异常 5% 假设。
 const SLOW_FIT = fitAtWeekly(ALL_WEEKLY * SLOW_SHARE);
@@ -81,8 +97,11 @@ const AICORE_SDC_FIT = SDC_FIT * 0.85;
 const OTHER_SDC_FIT = SDC_FIT * 0.15;
 // AICore 压测对静默故障的消减比例（用户 2026-12-13 确认）。
 const AICORE_SCREEN = 0.6;
-// 一次故障平均影响的在跑算力占比：由现状可用度略低于 60% 反推（计入光链路亚健康之后重新反推，此前为 0.415）。
-const IMPACT = 0.327;
+// 一次故障平均影响的在跑算力占比。两个值都是反推的，待核实：
+// 静默故障取 41.5%，由“AICore 每周损失 10.5 小时”反推（用户 2026-12-14 给定）；
+// 中断类故障由“现状可用度略低于 60%”反推。
+const SDC_IMPACT = 0.415;
+const IMPACT = 0.298;
 // 备卡冗余占比：现状约 13%，容错组网后约 1.8%。
 const RESERVE = 0.13;
 const RESERVE_NEXT = 0.018;
@@ -178,7 +197,7 @@ const silent = (
   reworkHours: REWORK,
   // 假设：出错的核必须先隔离，重新调度进程无效，所以不走进程重调度。
   ladder: chain(false),
-  impact: IMPACT,
+  impact: SDC_IMPACT,
   evidence,
 });
 // 亚健康不中断任务，性能损耗系数 0.1（影响系数）。检出率 0.8，检出后快照 / 降载 300 秒（用户给定）。
@@ -215,13 +234,15 @@ const slow = (
 const userScenario = "2026-11-12 周度用户场景";
 const userRates = "用户 2026-12-13 给定";
 const priorSplit =
-  "其余中断类故障（占全部故障 16.6%，约 100 次/周）按 2026-10-14 基线故障库相对构成折算，属先验，待实测校准";
+  "其余中断类故障（占全部故障 19.8%，约 120 次/周）按 2026-10-14 基线故障库相对构成折算，属先验，待实测校准";
 const slowAssumed =
   "光链路以外的亚健康合计占全部故障 2%（用户 2026-12-13 给定），内部怎么分用户没有给，属假设，待核实";
 
 // 措施作用范围
+/** NPU 其余部分的运行中断：与 AICore 相关的一部分（压测能筛掉），和其余部分。 */
+const NPU = ["npu-core-fault", "npu-fault"];
 const HARD = [
-  "npu-fault",
+  ...NPU,
   "hbm-uce",
   "node-fault",
   "iod-fault",
@@ -282,10 +303,10 @@ export function defaultMeasures(): Measure[] {
       "aicore-screening",
       "AICore 静默故障压测",
       "prevent",
-      ["aicore-sdc"],
+      ["aicore-sdc", "npu-core-fault"],
       // 用户确认做到 60%：推荐和甜点路线不再往上加码
       [effect("fit", "reduce", AICORE_SCREEN, AICORE_SCREEN)],
-      "上线前与在网周期压测筛除易产生静默错误的核，AICore 静默故障消减 60%（用户 2026-12-13 确认，推荐和甜点路线不再往上加码）。叠加在线压测的 10%，AICore 静默故障每运行一周的损失从约 12 小时降到约 4.3 小时；再往下靠系统级的“静默故障在线检测”（检出率提升和漏检后的定期校验）。",
+      "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%（用户 2026-12-13 确认，推荐和甜点路线不再往上加码）。叠加在线压测的 10%，AICore 静默故障每运行一周的损失从约 15.2 小时降到约 5.5 小时；再往下靠系统级的“静默故障在线检测”（检出率提升和漏检后的定期校验）。同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断（约 58 次/周，同样消减 60%）：这样做完组件级 MTBF 从 17 分钟到 51 分钟（用户 2026-12-14 给定）；与 AICore 相关的占比 68% 由 51 分钟反推，待核实。",
       user,
     ),
     measure(
@@ -294,7 +315,7 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["hbm-uce"],
       [effect("fit", "reduce", 0.6)],
-      "新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（每卡 1080 FIT → 432 FIT，91 次/周 → 36 次/周；再叠加在线压测的 10%，约 33 次/周）。",
+      "新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%：每卡 850 FIT → 340 FIT，71 次/周 → 29 次/周（用户 2026-12-14 给定）。",
       user,
     ),
     measure(
@@ -303,16 +324,16 @@ export function defaultMeasures(): Measure[] {
       "prevent",
       ["optical-fault", "optical-slow"],
       [effect("fit", "reduce", 1 - OPTICAL_NEXT_FIT / OPTICAL_ALL_FIT)],
-      `现状光模块光链路故障全集群每周 ${OPTICAL_ALL_WEEKLY} 次（每卡 ${OPTICAL_ALL_FIT.toFixed(0)} FIT）：打断任务的约 ${(ALL_WEEKLY * OPTICAL_SHARE).toFixed(0)} 次，不打断任务的亚健康约 ${(OPTICAL_ALL_WEEKLY - ALL_WEEKLY * OPTICAL_SHARE).toFixed(0)} 次。下一代光模块合计做到每卡 ${OPTICAL_NEXT_FIT} FIT（每周 4.2 次，下降 ${((1 - OPTICAL_NEXT_FIT / OPTICAL_ALL_FIT) * 100).toFixed(1)}%），两部分按同一比例下降。`,
+      `现状光模块光链路故障全集群每周 ${OPTICAL_ALL_WEEKLY} 次（每卡 ${OPTICAL_ALL_FIT.toFixed(0)} FIT）：打断任务的约 ${(ALL_WEEKLY * OPTICAL_SHARE).toFixed(0)} 次，不打断任务的亚健康约 ${(OPTICAL_ALL_WEEKLY - ALL_WEEKLY * OPTICAL_SHARE).toFixed(0)} 次。现状每卡配 ${OPTICAL_PER_CARD} 个光模块，打断任务的部分折合每个约 ${(OPTICAL_FIT / OPTICAL_PER_CARD).toFixed(0)} FIT。Hi-One 下一代光模块每个 ${OPTICAL_MODULE_NEXT_FIT} FIT，新组网每卡只配 ${OPTICAL_PER_CARD_NEXT} 个，所以每卡 ${OPTICAL_NEXT_FIT} FIT（每周 ${weeklyAtFit(OPTICAL_NEXT_FIT).toFixed(1)} 次，下降 ${((1 - OPTICAL_NEXT_FIT / OPTICAL_ALL_FIT) * 100).toFixed(1)}%；用户 2026-12-14 给定），打断任务和亚健康两部分按同一比例下降。`,
       user,
     ),
     measure(
       "online-screen",
       "在线压测增强与筛查",
       "prevent",
-      ["node-fault", "npu-fault", "hbm-uce", "aicore-sdc"],
+      ["node-fault", ...NPU, "aicore-sdc"],
       [effect("fit", "reduce", 0.1, 0.1)],
-      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组（含 HBM、AICore），失效率消减 10%；在线压测只能做到 10%，推荐和甜点路线不再往上加码。压测占用的时间未计入。",
+      "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组（含 AICore），失效率消减 10%；在线压测只能做到 10%，推荐和甜点路线不再往上加码。HBM 不计在内：用户给定 HBM 由新纠错技术从 71 次/周降到 29 次/周，正好是消减 60%，再叠加在线压测就对不上。压测占用的时间未计入。",
       user,
     ),
     measure(
@@ -353,7 +374,7 @@ export function defaultMeasures(): Measure[] {
         effect("coverage", "set", 0.95, 0.95),
         effect("lateDetectHours", "set", 12),
       ],
-      "针对静默类故障，两部分能力算一项。在线检测：检出率从 90% 提到 95%，检测时间保持 10 秒，漏检分支减半；检出率做到 95% 为止，推荐和甜点路线不再往上加码。漏检后的定期校验（定期一致性校验与金标复算，用户 2026-12-14 确认并入本项）：漏检的静默故障从 48 小时后才被发现缩到 12 小时，12 小时为设计假设。两部分合起来漏检分支降到原来的八分之一：AICore 静默故障每运行一周的损失从组件级做完后的约 4.3 小时降到约 0.5 小时。",
+      "针对静默类故障，两部分能力算一项。在线检测：检出率从 90% 提到 95%，检测时间保持 10 秒，漏检分支减半；检出率做到 95% 为止，推荐和甜点路线不再往上加码。漏检后的定期校验（定期一致性校验与金标复算，用户 2026-12-14 确认并入本项）：漏检的静默故障从 48 小时后才被发现缩到 12 小时，12 小时为设计假设。两部分合起来漏检分支降到原来的八分之一：AICore 静默故障每运行一周的损失从组件级做完后的约 5.5 小时降到约 0.67 小时（按日历周计是 10.5 小时 → 0.65 小时）。",
       {
         ...user,
         source: "用户方案（2026-12-13；2026-12-14 并入漏检后的定期校验）",
@@ -402,7 +423,7 @@ export function defaultMeasures(): Measure[] {
       "replay",
       "通信与算子重执行",
       "recover",
-      ["npu-fault", "hbm-uce", "iod-fault", "optical-fault"],
+      [...NPU, "hbm-uce", "iod-fault", "optical-fault"],
       [
         effect("replay.success", "set", 0.8),
         effect("replay.hours", "set", seconds(5)),
@@ -517,7 +538,7 @@ export function defaultMeasures(): Measure[] {
       "运行时初始化快照",
       "recover",
       [
-        "npu-fault",
+        ...NPU,
         "hbm-uce",
         "node-fault",
         "iod-fault",
@@ -541,7 +562,7 @@ export function defaultMeasures(): Measure[] {
       "hccl-elastic",
       "HCCL 通信域弹性重建",
       "recover",
-      ["npu-fault", "iod-fault", "fabric-fault", "software-fault"],
+      [...NPU, "iod-fault", "fabric-fault", "software-fault"],
       [effect("restart.hours", "subtract", seconds(45))],
       "通信重建阶段从 60 秒压到 15 秒。只扣这一阶段节省的时间，保留恢复时间的其余部分；同一恢复时间上的多项阶段节省只取最大的一项，不累加。",
       { source: "扩展机制库 R-HCCL-ELASTIC" },
@@ -550,7 +571,7 @@ export function defaultMeasures(): Measure[] {
       "cann-graph",
       "CANN 图准备与启动缓存",
       "recover",
-      ["npu-fault", "node-fault", "fabric-fault", "software-fault"],
+      [...NPU, "node-fault", "fabric-fault", "software-fault"],
       [effect("restart.hours", "subtract", seconds(22.5))],
       "缓存图编译与准备结果，图准备阶段从 30 秒降到 7.5 秒。只扣这一阶段节省的时间，保留恢复时间的其余部分；同一恢复时间上的多项阶段节省只取最大的一项，不累加。",
       { source: "扩展机制库 R-CANN-GRAPH" },
@@ -677,7 +698,7 @@ export function defaultCoreModel(): CoreModel {
         "optical",
         "network",
         "光模块与光链路",
-        "按每卡等效 FIT 计，不再乘光模块只数：全集群每周 460 次（含亚健康），其中打断任务的约 309 次（每卡 3673 FIT），亚健康约 151 次",
+        "按每卡等效 FIT 计：全集群每周 460 次（含亚健康），其中打断任务的约 309 次（每卡 3673 FIT），亚健康约 151 次。现状每卡配 8 个光模块，打断任务的部分折合每个约 459 FIT",
         { anchor: "optical" },
       ),
       module(
@@ -706,22 +727,30 @@ export function defaultCoreModel(): CoreModel {
         "静默数据错误",
         AICORE_SDC_FIT,
         userScenario +
-          "：静默故障占全部故障（含亚健康）1.4%，AICore 占其中 85%（约 7.2 次/周）；检出率 90%，漏检后 48 小时才发现，每运行一周约损失 12 小时",
+          "：静默故障占全部故障（含亚健康）1.4%，AICore 占其中 85%（约 7.2 次/周）；检出率 90%，漏检后 48 小时才发现，每周损失约 10.5 小时（每运行一周约 15.2 小时）",
+      ),
+      hard(
+        "npu-core-fault",
+        "npu",
+        "AICore 相关运行中断",
+        NPU_CORE_FIT,
+        userRates +
+          "：NPU 其余部分占全部故障 14%（2026-12-14 更正），约 85 次/周；其中与 AICore 相关、压测能筛掉的部分按 68% 计（约 58 次/周），由“做完组件级 MTBF 到 51 分钟”反推，待核实",
       ),
       hard(
         "npu-fault",
         "npu",
-        "运行中断",
-        NPU_FIT,
+        "其余运行中断",
+        NPU_OTHER_FIT,
         userRates +
-          "：NPU 其余部分占全部故障 14%（2026-12-14 更正），约 85 次/周",
+          "：NPU 其余部分占全部故障 14%（2026-12-14 更正），约 85 次/周；扣掉与 AICore 相关的 68%，剩下约 27 次/周",
       ),
       hard(
         "hbm-uce",
         "hbm",
         "不可纠正错误",
         HBM_FIT,
-        userRates + "：HBM 占全部故障 15%，约 91 次/周",
+        "用户 2026-12-14 给定：HBM 每卡 850 FIT，约 71 次/周（占全部故障约 11.8%）",
       ),
       hard("node-fault", "node", "节点与板级中断", rest("node"), priorSplit),
       slow(
