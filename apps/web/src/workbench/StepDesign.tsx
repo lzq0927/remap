@@ -237,9 +237,9 @@ export default function StepDesign() {
             </strong>
             <p>
               {recommendation.removable.length
-                ? `余量在这几项上：只去掉其中一项仍能达标（不能同时去掉多项）：${recommendation.removable.map(nameOf).join("、")}。`
-                : "已启用的措施缺一不可，去掉任何一项都会低于目标。"}
-              　下一步用独立仿真验证。
+                ? ""
+                : "已启用的措施缺一不可，去掉任何一项都会低于目标。　"}
+              下一步用独立仿真验证。
             </p>
           </div>
         )}
