@@ -19,13 +19,10 @@ import {
 } from "../src/index";
 
 /**
- * 达标的参考方案：默认场景再启用“漏检静默故障定期校验”。
- * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 94.7%。
+ * 达标的参考方案就是默认场景：漏检后的定期校验已并入“静默故障在线检测”（用户 2026-12-14 确认）。
  */
 function metModel() {
-  const model = defaultCoreModel();
-  model.measures.find((m) => m.id === "sdc-audit")!.enabled = true;
-  return model;
+  return defaultCoreModel();
 }
 
 /** 手算用的故障模式：检出率 100%、不计检测和回滚重算，单次损失只由恢复链决定。 */

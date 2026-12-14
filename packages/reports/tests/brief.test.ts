@@ -7,12 +7,18 @@ import { briefPptx } from "../../../apps/web/src/workbench/brief-pptx";
 import { buildReport } from "../../../apps/web/src/workbench/report";
 
 /**
- * 达标的参考方案：默认场景再启用“漏检静默故障定期校验”。
- * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 94.7%。
+ * 达标的参考方案就是默认场景：漏检后的定期校验已并入“静默故障在线检测”（用户 2026-12-14 确认）。
  */
 function metModel() {
-  const model = defaultCoreModel();
-  model.measures.find((m) => m.id === "sdc-audit")!.enabled = true;
+  return defaultCoreModel();
+}
+/** “静默故障在线检测”只做检出率、不含漏检后的定期校验：方案到不了目标。 */
+function withoutLateAudit() {
+  const model = defaultCoreModel(),
+    detection = model.measures.find((m) => m.id === "sdc-detection")!;
+  detection.effects = detection.effects.filter(
+    (e) => e.param !== "lateDetectHours",
+  );
   return model;
 }
 /** 计划值保守的方案：静默检出率 80%，不达标。 */
@@ -38,6 +44,17 @@ function addedModel() {
   for (const m of model.measures) if (add.includes(m.id)) m.enabled = true;
   return model;
 }
+/** “关键措施与指标要求”那一页的表格，逐行取文字。 */
+const focusRows = (brief: ReturnType<typeof buildBrief>) => {
+  const focus = brief.slides
+    .find((s) => s.title.startsWith("关键措施与指标要求"))!
+    .prims.find((p) => p.t === "table")!;
+  return focus.t === "table"
+    ? focus.rows.map((row) =>
+        row.map((cell) => (typeof cell === "string" ? cell : cell.text)),
+      )
+    : [];
+};
 const textsOf = (brief: ReturnType<typeof buildBrief>) =>
   brief.slides
     .flatMap((s) => s.prims)
@@ -45,34 +62,74 @@ const textsOf = (brief: ReturnType<typeof buildBrief>) =>
     .join("");
 
 describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
-  it("默认场景不启用“漏检静默故障定期校验”：如实写只到 94.7%，路线给出再启用哪一项，哪些必须做由评估给出", () => {
+  it("默认场景：漏检后的定期校验并入“静默故障在线检测”，12 项达标；哪些必须做由评估给出", () => {
     const model = defaultCoreModel(),
+      brief = buildBrief("默认场景", model, analyze(model), null),
+      texts = textsOf(brief),
+      titles = brief.slides.map((s) => s.title);
+    expect(titles[1]).toBe(
+      "结论：12 项措施可把可用度从 59.8% 提到 95.9%，达到目标",
+    );
+    expect(texts).not.toContain("漏检静默故障定期校验");
+    // 两段的提升由模型算出；段内各项平等分摊，叠加的终点就是方案的可用度
+    expect(titles.find((t) => t.startsWith("组合收益："))).toMatch(
+      /^组合收益：组件级 \+15\.73 pp，系统级 \+20\.36 pp，逐项叠加到 95\.91%$/,
+    );
+    expect(texts).toContain("每一段内各项不分先后");
+    expect(texts).not.toContain("在已选措施基础上提升最大");
+    // 哪些必须做由逐项“去掉后重新评估”得到：方案有 0.91 pp 的余量，单独去掉就跌破目标的是 5 项
+    expect(titles).toContain("哪些必须做：去掉这 5 项中的任何一项都会跌破目标");
+    const rows = focusRows(brief);
+    // 贡献最大的 8 项（按 Shapley 分摊排序）
+    expect(rows.slice(0, 8).map((row) => row[1])).toEqual([
+      "容错组网",
+      "Hi-One 下一代光模块",
+      "弹性恢复",
+      "静默故障在线检测",
+      "CKPT 回滚优化",
+      "亚健康自感知",
+      "AICore 静默故障压测",
+      "HBM 新纠错技术",
+    ]);
+    expect(rows.map((row) => row[4].startsWith("必须做"))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(rows[0][4]).toBe("必须做，兑现 ≥ 92%（≤ 2.73%）");
+    expect(rows[3].slice(1, 5)).toEqual([
+      "静默故障在线检测",
+      "系统级·检测",
+      "检出率 90% → 95% 等 2 项",
+      "必须做，兑现 ≥ 59%（≥ 92.93%）",
+    ]);
+    expect(rows[4][4]).toBe("可作为余量");
+  });
+  it("没有余量的方案（不含漏检后的定期校验）：如实写只到 94.7%，路线给出再启用哪一项，去掉后会下降的都必须做", () => {
+    const model = withoutLateAudit(),
       brief = buildBrief("默认场景", model, analyze(model), null),
       texts = textsOf(brief),
       titles = brief.slides.map((s) => s.title);
     expect(titles[1]).toBe("结论：当前方案可到 94.7%，距目标还差 0.35 pp");
     expect(titles[2]).toBe("路线：当前方案到 94.7%，再启用 1 项可达标");
-    expect(texts).toContain("漏检静默故障定期校验");
-    // 两段的提升由模型算出；段内各项平等分摊，叠加的终点就是方案的可用度
+    expect(texts).toContain(
+      "还差：再启用 算子 ABFT 实时矩阵校验 可达 95.56%。",
+    );
     expect(titles.find((t) => t.startsWith("组合收益："))).toMatch(
       /^组合收益：组件级 \+15\.73 pp，系统级 \+19\.11 pp，逐项叠加到 94\.65%$/,
     );
-    expect(texts).toContain("每一段内各项不分先后");
-    expect(texts).not.toContain("在已选措施基础上提升最大");
-    // 哪些必须做由逐项“去掉后重新评估”得到：方案没有余量，去掉后可用度会下降的 9 项都必须做
+    // 方案没有余量，去掉后可用度会下降的 9 项都必须做
     expect(titles).toContain(
       "哪些必须做：方案没有余量，去掉这 9 项中的任何一项差距都会拉大",
     );
-    const focus = brief.slides
-        .find((s) => s.title.startsWith("关键措施与指标要求"))!
-        .prims.find((p) => p.t === "table")!,
-      rows =
-        focus.t === "table"
-          ? focus.rows.map((row) =>
-              row.map((cell) => (typeof cell === "string" ? cell : cell.text)),
-            )
-          : [];
-    // 贡献最大的 8 项（按 Shapley 分摊排序）都必须做
+    const rows = focusRows(brief);
     expect(rows.slice(0, 8).map((row) => row[1])).toEqual([
       "容错组网",
       "Hi-One 下一代光模块",
@@ -122,14 +179,17 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       brief = buildBrief("默认场景", model, analyze(model), null);
     expect(brief.slides.length).toBeGreaterThanOrEqual(10);
     expect(brief.slides[1].title).toBe(
-      "结论：13 项措施可把可用度从 59.8% 提到 95.9%，达到目标",
+      "结论：12 项措施可把可用度从 59.8% 提到 95.9%，达到目标",
     );
     const texts = textsOf(brief);
     expect(texts).toContain("59.82%");
     expect(texts).toContain("95.91%");
-    // 路线页按证据状态分步：用户方案的 11 项只到 94.6%，补上“漏检静默故障定期校验”和“机房双路市电与后备电源”才过 95%
+    // 路线页按证据状态分步：用户方案的 11 项已经到 95.90%，“机房双路市电与后备电源”只影响机房供配电自己的目标
     expect(brief.slides[2].title).toBe(
-      "路线：已有证据或已立项的 11 项只到 94.6%，补上 2 项后达到 95.9%",
+      "路线：12 项措施把可用度从 59.8% 带到 95.9%",
+    );
+    expect(texts).toContain(
+      "已有证据或已立项的 11 项：把可用度从 59.82% 提到 95.90%，高于目标 0.90 pp。",
     );
     expect(texts).toContain("待运行独立验证");
     // 组件级 → 系统级（备卡冗余归在系统级）：结论页、分段页和组合收益页用同一组数
@@ -140,7 +200,7 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       "先升 MTBF：组件级高可用 5 项把 MTBF 从 17 分钟 提到 47.4 分钟，可用度到 75.54%（+15.73 pp）。",
     );
     expect(texts).toContain(
-      "再降 MTTR、减备卡：系统级高可用机制 8 项把单次等效损失从 6.8 分钟 缩到 66 秒，备卡冗余 13.00% → 1.80%，可用度到 95.91%（+20.36 pp）。",
+      "再降 MTTR、减备卡：系统级高可用机制 7 项把单次等效损失从 6.8 分钟 缩到 66 秒，备卡冗余 13.00% → 1.80%，可用度到 95.91%（+20.36 pp）。",
     );
     expect(texts).not.toContain("冗余预留");
     const combined = brief.slides.find((slide) =>
@@ -160,7 +220,8 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     );
     const sweetTable = sweet.prims.find((p) => p.t === "table")!;
     expect(sweetTable.t === "table" && sweetTable.rows[0][0]).toBe("1");
-    expect(JSON.stringify(sweetTable)).toContain("漏检静默故障定期校验");
+    expect(JSON.stringify(sweetTable)).toContain("静默故障在线检测");
+    expect(JSON.stringify(sweetTable)).toContain("漏检后发现时间");
     expect(texts).toContain("措施之间的相互作用：");
     for (const slide of brief.slides)
       for (const prim of slide.prims) {
@@ -188,7 +249,7 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     expect(analysis.design.system.availability).toBeCloseTo(0.9553, 3);
     expect(analysis.recommendation.kind).toBe("met");
     expect(brief.slides[1].title).toBe(
-      "结论：13 项措施可把可用度从 59.8% 提到 95.5%，达到目标",
+      "结论：12 项措施可把可用度从 59.8% 提到 95.5%，达到目标",
     );
     expect(brief.slides[3].title).toMatch(
       /^关键立项点：“容错组网”的备卡冗余不超过 \d+(\.\d+)?%$/,
@@ -198,11 +259,11 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       slide.title.startsWith("组合收益"),
     )!;
     expect(combined.title).toMatch(/逐项叠加到 95\.53%$/);
-    // 补措施的达标方案：路线页按证据状态分步，已立项的 11 项不够，补上设计假设的 3 项后达标
+    // 补措施的达标方案：路线页按证据状态分步，已立项的 11 项不够，补上设计假设的 2 项后达标
     const added = addedModel(),
       addedBrief = buildBrief("补措施", added, analyze(added), null);
     expect(addedBrief.slides[2].title).toBe(
-      "路线：已有证据或已立项的 11 项只到 90.0%，补上 3 项后达到 95.6%",
+      "路线：已有证据或已立项的 11 项只到 94.6%，补上 2 项后达到 95.6%",
     );
     expect(
       addedBrief.slides[2].prims
