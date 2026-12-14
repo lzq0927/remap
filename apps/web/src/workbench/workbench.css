@@ -470,6 +470,22 @@ p {
 .rw-disclosure.is-fold > .rw-disclosure-body > .rw-card > .rw-card-head > h2 {
   display: none;
 }
+/* 一个折叠条里放了几节：各节保留小标题，之间用分隔线隔开 */
+.rw-disclosure.is-fold.is-multi > .rw-disclosure-body > .rw-card > h2,
+.rw-disclosure.is-fold.is-multi
+  > .rw-disclosure-body
+  > .rw-card
+  > .rw-card-head
+  > h2 {
+  display: block;
+  font-size: 15px;
+}
+.rw-disclosure.is-fold.is-multi > .rw-disclosure-body > .rw-card + .rw-card {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rw-line);
+  border-radius: 0;
+}
 /* 截断横轴后，现状柱的左端画成断口 */
 .rw-path-bar.is-cut {
   border-radius: 0 3px 3px 0;
@@ -1444,7 +1460,7 @@ h2.rw-direction {
   white-space: nowrap;
 }
 .rw-effect .rw-duration {
-  width: 168px;
+  width: 128px;
 }
 .rw-measure-more {
   display: inline-flex;
@@ -3156,7 +3172,7 @@ h2.rw-direction {
   min-width: 100px;
 }
 .rw-effect-from .rw-duration {
-  width: 150px;
+  width: 128px;
 }
 .rw-effect-from .rw-link {
   font-size: 12.5px;

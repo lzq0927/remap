@@ -279,14 +279,17 @@ export function Disclosure({
 export function Fold({
   title,
   children,
+  multi = false,
 }: {
   title: string;
   children: ReactNode;
+  /** 里面放了几节：各节保留自己的小标题，之间用分隔线隔开。 */
+  multi?: boolean;
 }) {
   const [opened, setOpened] = useState(false);
   return (
     <details
-      className="rw-disclosure is-fold"
+      className={"rw-disclosure is-fold" + (multi ? " is-multi" : "")}
       onToggle={(e) => {
         if (e.currentTarget.open) setOpened(true);
       }}

@@ -2,6 +2,7 @@ import {
   higherIsBetter,
   isScenarioParam,
   layerOf,
+  measureLayers,
   readParam,
   type CoreModel,
   type EvidenceState,
@@ -37,9 +38,17 @@ function mulberry(seed: number) {
  * 已启用措施的 Shapley 分摊：对所有加入顺序求平均边际收益。
  * 各措施分摊值之和恰好等于“设计后 − 现状”的可用度提升，且与措施排列顺序无关。
  */
-export function shapley(model: CoreModel, ids: string[] = enabledIds(model)) {
+export function shapley(
+  model: CoreModel,
+  ids: string[] = enabledIds(model),
+  /** 始终算作已做的措施：只在 ids 之间分摊“在它们的基础上”的提升。 */
+  fixed: readonly string[] = [],
+) {
   const n = ids.length,
-    availabilityOf = createEvaluator(model),
+    evaluate = createEvaluator(model),
+    availabilityOf = fixed.length
+      ? (active: Set<string>) => evaluate(new Set([...fixed, ...active]))
+      : evaluate,
     result = new Map<string, number>(ids.map((id) => [id, 0]));
   if (!n) return { values: result, exact: true };
   if (n <= exactSubsetLimit) {
@@ -580,7 +589,7 @@ export function effectSweep(
   };
 }
 
-export type PathOrder = "gain" | "layer";
+export type PathOrder = "gain" | "layer" | "equal";
 export interface PathStep {
   id: string;
   name: string;
@@ -619,6 +628,8 @@ export function priorityPath(
   /**
    * gain：所有措施放在一起，每一步取提升最大的；
    * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR、减少备卡冗余），各自内部仍按提升大小。
+   * equal：同样分两段，但段内不分先后——这一段的提升按 Shapley 值分摊给段内各项（对所有先后顺序取平均），
+   *   系统级那一段在组件级全部做完的基础上分摊；各项相加等于这一段的提升，列出的顺序按分摊值从大到小。
    */
   order: PathOrder = "gain",
   /**
@@ -636,6 +647,39 @@ export function priorityPath(
       order === "layer"
         ? [["component"], ["system"]]
         : [["component", "system"]];
+  if (order === "equal") {
+    const done: string[] = [];
+    let level = base;
+    for (const layer of measureLayers) {
+      const group = pool.filter((m) => layerOf(m.category) === layer),
+        ids = group.map((m) => m.id),
+        share = shapley(model, ids, done).values;
+      for (const measure of [...group].sort(
+        (a, b) => share.get(b.id)! - share.get(a.id)!,
+      )) {
+        const gain = share.get(measure.id)!;
+        level += gain;
+        steps.push({
+          id: measure.id,
+          name: measure.name,
+          category: measure.category,
+          gain,
+          standalone: evaluate(new Set([measure.id])) - base,
+          availability: level,
+          enabled: measure.enabled,
+          partner: null,
+        });
+      }
+      done.push(...ids);
+    }
+    return {
+      base,
+      steps,
+      // 段内不分先后，没有“做到第几项达标”
+      reachedAt: null,
+      held: model.measures.filter(isHeld).map((m) => m.id),
+    };
+  }
   let current = base,
     stage = 0;
   while (steps.length < limit && stage < stages.length) {

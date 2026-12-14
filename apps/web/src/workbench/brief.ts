@@ -869,10 +869,10 @@ export function buildBrief(
     byShare = [...enabled].sort(
       (a, b) => share.get(b.id)!.shapley - share.get(a.id)!.shapley,
     ),
-    // 先算组件级措施（升 MTBF），再算系统级措施（降 MTTR、减少备卡冗余）：各段内部按提升大小逐项加入
-    path = priorityPath(model, 30, enabledIds, "layer"),
+    // 先算组件级措施（升 MTBF），再算系统级措施（降 MTTR、减少备卡冗余）：段内各项不分先后，平等分摊这一段的提升
+    path = priorityPath(model, 30, enabledIds, "equal"),
     evaluateIds = createEvaluator(model),
-    // 每项措施按这个顺序加入时带来的提升；在这组里没有提升的措施接在最后
+    // 每项措施在所在那一段里分摊到的提升
     sequence = (() => {
       const chosen = new Set<string>(),
         gains = new Map<string, number>();
@@ -2015,7 +2015,7 @@ export function buildBrief(
       reserveCut
         ? `方案：${enabled.length} 项措施，先升 MTBF，再降 MTTR、减少备卡冗余`
         : `方案：${enabled.length} 项措施，先升 MTBF，再降 MTTR`,
-      `${measureLayerNames.component}让故障更少发生（提升 MTBF）；${measureLayerNames.system}让每次故障的损失更小（降低 MTTR）${reserveCut ? "，并缩小降级调度的颗粒度、少留备卡" : ""}。右侧数字是按“先组件级、后系统级”的顺序逐项加入时，每一项带来的可用度提升，合计 ${points(totalGain)}。`,
+      `${measureLayerNames.component}让故障更少发生（提升 MTBF）；${measureLayerNames.system}让每次故障的损失更小（降低 MTTR）${reserveCut ? "，并缩小降级调度的颗粒度、少留备卡" : ""}。右侧数字是每一项在所在那一段里分摊到的可用度提升（段内各项不分先后），合计 ${points(totalGain)}。`,
       [
         ...column(
           LEFT,
@@ -2184,7 +2184,7 @@ export function buildBrief(
       push(s.name, "在这组措施里是负收益", s.gain, C.bad);
     add(
       `组合收益：${stageText}，逐项叠加到 ${percent(level)}`,
-      `先把组件级措施逐项加入（升 MTBF），再逐项加入系统级措施（降 MTTR${reserveCut ? "、减少备卡冗余" : ""}）；每一段内每一步取“在已选措施基础上提升最大”的一项，已扣除措施之间的重叠。${
+      `先做组件级措施（升 MTBF），再做系统级措施（降 MTTR${reserveCut ? "、减少备卡冗余" : ""}）；每一段内各项不分先后，这一段的提升在段内各项之间平等分摊，已扣除措施之间的重叠。${
         negative.length
           ? `${negative.map((s) => `“${s.name}”`).join("、")}在这组措施里是负收益（合计 ${points(negative.reduce((sum, s) => sum + s.gain, 0))}）。`
           : ""

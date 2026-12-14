@@ -57,6 +57,7 @@ import {
   baseValue,
   formatParam,
   isRatio,
+  scopeText,
   targetText,
   writeBase,
 } from "./helpers";
@@ -439,11 +440,7 @@ export default function StepDesign() {
                           <div className="rw-candidates">{held.map(card)}</div>
                         </>
                       )}
-                      <Candidates
-                        items={off}
-                        render={card}
-                        limit={layer === "component" ? 5 : 3}
-                      />
+                      <Candidates items={off} render={card} />
                     </div>
                   );
                 })}
@@ -478,188 +475,194 @@ export default function StepDesign() {
       <RecoveryChain compare />
 
       {/* 以下是展开看的分析：默认折叠，点开才计算和渲染 */}
-      <Fold title="各措施值多少：按计划做到的收益，和做到极限的收益">
+      <Fold
+        multi
+        title="各措施和恢复链各环节值多少：按计划、做到极限，做到多少才划算"
+      >
         <BenefitSection />
-      </Fold>
-      <Fold title="恢复链各环节值多少：机制落在哪一环，做到多少才划算">
         <StageValueSection />
       </Fold>
-      <Fold title="贡献与相互作用：谁贡献多少，谁和谁重叠">
+      <Fold multi title="相互作用与设计甜点：谁和谁重叠，每个参数做到哪里合适">
         <InteractionSection />
-      </Fold>
-      <Fold title="设计甜点：每个参数做到哪里合适">
         <SweetSection />
       </Fold>
       {/* 五个规模下每项措施单独值多少：域级约束研究里默认展开，其余场景按需展开 */}
       {model.requirements ? (
-        <MeasureScaleCharts />
+        <>
+          <MeasureScaleCharts />
+          <ScaleCurves />
+        </>
       ) : (
-        <Fold title="逐措施跨规模收益：千卡到五十万卡，每项措施单独值多少">
+        <Fold
+          multi
+          title="不同规模下的结果：现状与设计后，以及每项措施单独值多少"
+        >
+          <ScaleCurves plain />
           <MeasureScaleCharts />
         </Fold>
       )}
-      <ScaleCurves />
-      <Fold title="计算过程：从参数到可用度">
+      <Fold multi title="计算过程与依据：从参数到可用度，各模块明细，设计方法">
         <ComputationTrace views={["design", "baseline"]} />
+        <section className="rw-card" aria-label="各模块设计前后明细">
+          <div className="rw-card-head">
+            <h2>各模块设计前后明细</h2>
+            <span className="rw-legend">
+              <span className="rw-key is-before" />
+              现状
+              <span className="rw-key is-after" />
+              设计后
+              <span className="rw-key is-tick" />
+              预算
+            </span>
+          </div>
+          <div className="rw-table-wrap">
+            <table className="rw-table">
+              <thead>
+                <tr>
+                  <th>模块</th>
+                  <th>损失时间</th>
+                  <th className="is-num">现状</th>
+                  <th className="is-num">设计后</th>
+                  <th className="is-num">预算</th>
+                  <th className="is-num">可用度</th>
+                  <th>设计后与预算</th>
+                </tr>
+              </thead>
+              <tbody>
+                {baseline.modules.map((before) => {
+                  const after = design.modules.find((m) => m.id === before.id)!,
+                    budget = allocation.modules.find(
+                      (m) => m.id === before.id,
+                    )!,
+                    gap = designGaps.find((g) => g.id === before.id)!,
+                    was = baselineGaps.find((g) => g.id === before.id)!,
+                    tone: Tone =
+                      gap.status === "met"
+                        ? "good"
+                        : gap.status === "near"
+                          ? "warn"
+                          : "bad";
+                  return (
+                    <tr key={before.id}>
+                      <td>{before.name}</td>
+                      <td>
+                        <span
+                          className="rw-twinbar"
+                          role="img"
+                          aria-label={`${before.name}：现状 ${hours(before.lossHours)}，设计后 ${hours(after.lossHours)}，预算 ${hours(budget.lossHours)}`}
+                        >
+                          <span
+                            className="is-before"
+                            style={{
+                              width: (before.lossHours / scaleMax) * 100 + "%",
+                            }}
+                          />
+                          <span
+                            className="is-after"
+                            style={{
+                              width: (after.lossHours / scaleMax) * 100 + "%",
+                            }}
+                          />
+                          <i
+                            style={{
+                              left: (budget.lossHours / scaleMax) * 100 + "%",
+                            }}
+                          />
+                        </span>
+                      </td>
+                      <td className="is-num">{hours(before.lossHours)}</td>
+                      <td className="is-num is-strong">
+                        {hours(after.lossHours)}
+                      </td>
+                      <td className="is-num">{hours(budget.lossHours)}</td>
+                      <td className="is-num">
+                        {percent(before.availability)} →{" "}
+                        <b>{percent(after.availability)}</b>
+                      </td>
+                      <td>
+                        <Status tone={tone}>{usageText(gap)}</Status>
+                        {was.status !== "met" && gap.status === "met" && (
+                          <span className="rw-muted">　已补齐</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="rw-hint">
+            没有加措施的模块，损失小时会略有增加：系统停机少了、运行时间变长，同样的故障率在窗口内发生的次数就更多。是否超预算按损失负荷判定，不受此影响。个别模块超出预算时，可以回到第
+            1 步换一种分配方法，或继续针对该模块加措施。
+          </p>
+        </section>
+        <section className="rw-card" aria-label="设计方法与依据">
+          <h2>设计方法与依据</h2>
+          <div className="rw-explain">
+            <ol>
+              <li>
+                <p>
+                  <strong>措施为什么这样分层。</strong>
+                  每周损失 = 故障频次 ×
+                  单次等效损失，所以减少故障损失的措施只有两个着力点。
+                  <b>组件级高可用</b>
+                  作用在第一个因子上：降低器件失效率，对所有后续环节都等比例受益，但只对它针对的器件有效。
+                  <b>系统级高可用机制</b>
+                  作用在第二个因子上，按恢复链的先后分为检测（多快、多全地发现）、恢复（就地恢复、进程重调度、CKPT
+                  回滚、人工恢复）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
+                  系统级里的<b>备卡冗余</b>
+                  一类（容错组网）不在这两个因子里：它缩小降级调度的颗粒度，减少为容错预留的备卡，这部分和故障次数无关，在可用度公式里是单独的一项
+                  A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)。
+                </p>
+              </li>
+              <li>
+                <p>
+                  <strong>措施如何生效。</strong>
+                  每项措施只改动它所作用的故障模式的参数：故障率、检出率、检测时间、恢复阶梯上某一级的成功率与耗时、回滚重算或影响系数。措施不一定对所有故障都有效，所以每项措施有一个“适用比例”，参数按它在现值与目标值之间折算。同一个参数被多项措施“设为”新值时只取最好的一项，不叠加；“按比例降低”的则连乘。改完后用第
+                  2 步同一套公式重新评估，所以“设计后”与“现状”可以直接比较。
+                </p>
+              </li>
+              <li>
+                <p>
+                  <strong>各措施值多少、参数做到多少值多少。</strong>
+                  一项措施的收益 =
+                  有它和没有它时系统可用度之差，其余措施保持当前的启用状态。“做到极限”是把它的主要参数推到理想极限（故障率降到
+                  0、成功率或检出率到 100%、时间缩到
+                  0）时的收益，回答“这项措施最多值多少”；计划收益占其中多少，就是现在的计划拿到了几成。展开任一措施，可以逐个参数看“取值—系统可用度”曲线：这一个参数从不改一路扫到理想极限，其余参数和其余措施都不动。
+                </p>
+              </li>
+              <li>
+                <p>
+                  <strong>组合收益。</strong>
+                  措施之间有重叠：故障率降低后，再缩短恢复时间能省下的损失也变少；两项都缩短同一段时间时只有更好的一项起作用。所以单项收益不能直接相加。组合路径从现状出发，每一步加入“在已选措施基础上提升最大”的一项，排在前面的就是扣除重叠之后最值得先做的。某一步的收益和“单独做”差得明显时，会指出是前面哪一项造成的：把那一项从前序措施里拿掉，看这一步的收益往回变多少，变得最多的就是它。标为“暂不优化”的措施不参与排序和推荐。
+                </p>
+              </li>
+              <li>
+                <p>
+                  <strong>贡献为什么用 Shapley 值。</strong>
+                  逐个“去掉看看”得到的收益加起来不等于总提升。Shapley
+                  值对所有启用顺序求平均边际收益，满足“相加等于总提升”“作用相同的措施贡献相同”“没有作用的措施贡献为零”和可加性这四项公理。所以同一项措施会有三个不同的数：单独做（只上它一项）、组合路径里的增量（前面的都做了再加它）、分摊值（总提升里算它多少，介于前两者之间）。三个数都对，回答的问题不同。
+                </p>
+                <Formula>
+                  φᵢ = Σ_S |S|!·(n−|S|−1)! / n! · [ A(S ∪ {"{i}"}) − A(S) ]
+                </Formula>
+              </li>
+              <li>
+                <p>
+                  <strong>推荐方案与最低要求。</strong>
+                  在已启用措施的基础上，按数量从少到多穷举其余措施的组合，找到的第一组即数量最少；数量相同时优先证据更充分的，其次选可用度更高的。候选很多、穷举不完时，改为逐步加入提升最大的措施，达标后再剔除可以去掉的项。“最低要求”是其余措施按计划兑现时，这一项的效果至少要兑现多少仍能达标，用二分法求得；它是单项的下限，几项同时打折时不能各自都取下限。
+                </p>
+              </li>
+              <li>
+                <p>
+                  <strong>参数反推。</strong>
+                  展开任一措施可以看到“其余不变，这个参数要调到多少才刚好达标”。可用度对每个参数单调，用二分法求解；做到极限也不够时会如实说明。
+                </p>
+              </li>
+            </ol>
+          </div>
+        </section>
       </Fold>
-
-      <Disclosure title="各模块设计前后明细">
-        <div className="rw-card-head">
-          <span />
-          <span className="rw-legend">
-            <span className="rw-key is-before" />
-            现状
-            <span className="rw-key is-after" />
-            设计后
-            <span className="rw-key is-tick" />
-            预算
-          </span>
-        </div>
-        <div className="rw-table-wrap">
-          <table className="rw-table">
-            <thead>
-              <tr>
-                <th>模块</th>
-                <th>损失时间</th>
-                <th className="is-num">现状</th>
-                <th className="is-num">设计后</th>
-                <th className="is-num">预算</th>
-                <th className="is-num">可用度</th>
-                <th>设计后与预算</th>
-              </tr>
-            </thead>
-            <tbody>
-              {baseline.modules.map((before) => {
-                const after = design.modules.find((m) => m.id === before.id)!,
-                  budget = allocation.modules.find((m) => m.id === before.id)!,
-                  gap = designGaps.find((g) => g.id === before.id)!,
-                  was = baselineGaps.find((g) => g.id === before.id)!,
-                  tone: Tone =
-                    gap.status === "met"
-                      ? "good"
-                      : gap.status === "near"
-                        ? "warn"
-                        : "bad";
-                return (
-                  <tr key={before.id}>
-                    <td>{before.name}</td>
-                    <td>
-                      <span
-                        className="rw-twinbar"
-                        role="img"
-                        aria-label={`${before.name}：现状 ${hours(before.lossHours)}，设计后 ${hours(after.lossHours)}，预算 ${hours(budget.lossHours)}`}
-                      >
-                        <span
-                          className="is-before"
-                          style={{
-                            width: (before.lossHours / scaleMax) * 100 + "%",
-                          }}
-                        />
-                        <span
-                          className="is-after"
-                          style={{
-                            width: (after.lossHours / scaleMax) * 100 + "%",
-                          }}
-                        />
-                        <i
-                          style={{
-                            left: (budget.lossHours / scaleMax) * 100 + "%",
-                          }}
-                        />
-                      </span>
-                    </td>
-                    <td className="is-num">{hours(before.lossHours)}</td>
-                    <td className="is-num is-strong">
-                      {hours(after.lossHours)}
-                    </td>
-                    <td className="is-num">{hours(budget.lossHours)}</td>
-                    <td className="is-num">
-                      {percent(before.availability)} →{" "}
-                      <b>{percent(after.availability)}</b>
-                    </td>
-                    <td>
-                      <Status tone={tone}>{usageText(gap)}</Status>
-                      {was.status !== "met" && gap.status === "met" && (
-                        <span className="rw-muted">　已补齐</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p className="rw-hint">
-          没有加措施的模块，损失小时会略有增加：系统停机少了、运行时间变长，同样的故障率在窗口内发生的次数就更多。是否超预算按损失负荷判定，不受此影响。个别模块超出预算时，可以回到第
-          1 步换一种分配方法，或继续针对该模块加措施。
-        </p>
-      </Disclosure>
-
-      <Disclosure title="设计方法与依据">
-        <div className="rw-explain">
-          <ol>
-            <li>
-              <p>
-                <strong>措施为什么这样分层。</strong>
-                每周损失 = 故障频次 ×
-                单次等效损失，所以减少故障损失的措施只有两个着力点。
-                <b>组件级高可用</b>
-                作用在第一个因子上：降低器件失效率，对所有后续环节都等比例受益，但只对它针对的器件有效。
-                <b>系统级高可用机制</b>
-                作用在第二个因子上，按恢复链的先后分为检测（多快、多全地发现）、恢复（就地恢复、进程重调度、CKPT
-                回滚、人工恢复）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
-                系统级里的<b>备卡冗余</b>
-                一类（容错组网）不在这两个因子里：它缩小降级调度的颗粒度，减少为容错预留的备卡，这部分和故障次数无关，在可用度公式里是单独的一项
-                A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)。
-              </p>
-            </li>
-            <li>
-              <p>
-                <strong>措施如何生效。</strong>
-                每项措施只改动它所作用的故障模式的参数：故障率、检出率、检测时间、恢复阶梯上某一级的成功率与耗时、回滚重算或影响系数。措施不一定对所有故障都有效，所以每项措施有一个“适用比例”，参数按它在现值与目标值之间折算。同一个参数被多项措施“设为”新值时只取最好的一项，不叠加；“按比例降低”的则连乘。改完后用第
-                2 步同一套公式重新评估，所以“设计后”与“现状”可以直接比较。
-              </p>
-            </li>
-            <li>
-              <p>
-                <strong>各措施值多少、参数做到多少值多少。</strong>
-                一项措施的收益 =
-                有它和没有它时系统可用度之差，其余措施保持当前的启用状态。“做到极限”是把它的主要参数推到理想极限（故障率降到
-                0、成功率或检出率到 100%、时间缩到
-                0）时的收益，回答“这项措施最多值多少”；计划收益占其中多少，就是现在的计划拿到了几成。展开任一措施，可以逐个参数看“取值—系统可用度”曲线：这一个参数从不改一路扫到理想极限，其余参数和其余措施都不动。
-              </p>
-            </li>
-            <li>
-              <p>
-                <strong>组合收益。</strong>
-                措施之间有重叠：故障率降低后，再缩短恢复时间能省下的损失也变少；两项都缩短同一段时间时只有更好的一项起作用。所以单项收益不能直接相加。组合路径从现状出发，每一步加入“在已选措施基础上提升最大”的一项，排在前面的就是扣除重叠之后最值得先做的。某一步的收益和“单独做”差得明显时，会指出是前面哪一项造成的：把那一项从前序措施里拿掉，看这一步的收益往回变多少，变得最多的就是它。标为“暂不优化”的措施不参与排序和推荐。
-              </p>
-            </li>
-            <li>
-              <p>
-                <strong>贡献为什么用 Shapley 值。</strong>
-                逐个“去掉看看”得到的收益加起来不等于总提升。Shapley
-                值对所有启用顺序求平均边际收益，满足“相加等于总提升”“作用相同的措施贡献相同”“没有作用的措施贡献为零”和可加性这四项公理。所以同一项措施会有三个不同的数：单独做（只上它一项）、组合路径里的增量（前面的都做了再加它）、分摊值（总提升里算它多少，介于前两者之间）。三个数都对，回答的问题不同。
-              </p>
-              <Formula>
-                φᵢ = Σ_S |S|!·(n−|S|−1)! / n! · [ A(S ∪ {"{i}"}) − A(S) ]
-              </Formula>
-            </li>
-            <li>
-              <p>
-                <strong>推荐方案与最低要求。</strong>
-                在已启用措施的基础上，按数量从少到多穷举其余措施的组合，找到的第一组即数量最少；数量相同时优先证据更充分的，其次选可用度更高的。候选很多、穷举不完时，改为逐步加入提升最大的措施，达标后再剔除可以去掉的项。“最低要求”是其余措施按计划兑现时，这一项的效果至少要兑现多少仍能达标，用二分法求得；它是单项的下限，几项同时打折时不能各自都取下限。
-              </p>
-            </li>
-            <li>
-              <p>
-                <strong>参数反推。</strong>
-                展开任一措施可以看到“其余不变，这个参数要调到多少才刚好达标”。可用度对每个参数单调，用二分法求解；做到极限也不够时会如实说明。
-              </p>
-            </li>
-          </ol>
-        </div>
-      </Disclosure>
 
       {adding && (
         <MeasureDialog category={adding} onClose={() => setAdding(undefined)} />
@@ -894,8 +897,8 @@ const stageChange = (segment: Segment) =>
 function PathSection() {
   const { model, analysis, update } = useWorkbench(),
     tooltip = useTooltip(),
-    // 默认先排组件级措施（升 MTBF），再排系统级措施（降 MTTR、减少备卡冗余）
-    [order, setOrder] = useState<PathOrder>("layer");
+    // 默认分两段：先组件级（升 MTBF），再系统级（降 MTTR、减少备卡冗余）；段内各项不分先后，平等分摊这一段的提升
+    [order, setOrder] = useState<PathOrder>("equal");
   // 只排已启用的措施，和上面打开的机制一一对应；没有提升的也列出来
   const path = useMemo(
     () =>
@@ -932,20 +935,15 @@ function PathSection() {
     count = path.steps.length;
   if (!count) return null;
   const last = path.steps[count - 1],
-    staged = order === "layer",
-    // 按提升大小排时看前三步；分段排时前三步只是组件级的，改看提升最大的三步
+    staged = order !== "gain",
+    met = analysis.recommendation.kind === "met",
+    // 按提升大小排时看前三步；分段时前三步只是组件级的，改看提升最大的三项
     top = staged
       ? [...path.steps].sort((a, b) => b.gain - a.gain).slice(0, 3)
       : path.steps.slice(0, Math.min(3, count)),
     topGain = top.reduce((sum, s) => sum + s.gain, 0),
     total = last.availability - path.base,
-    shares = new Map(
-      analysis.contributions.items.map((c) => [c.id, c] as const),
-    ),
-    // 先后顺序影响最大的一项，用来说明这里的增量为什么和“各措施的贡献”不同
-    example = [...path.steps]
-      .filter((s) => s.partner?.kind === "overlap" && s.enabled)
-      .sort((a, b) => b.standalone - b.gain - (a.standalone - a.gain))[0];
+    measureOf = (id: string) => model.measures.find((m) => m.id === id);
   const adopt = (n: number) =>
     update((d) => {
       const chosen = new Set(path.steps.slice(0, n).map((s) => s.id));
@@ -977,11 +975,11 @@ function PathSection() {
   return (
     <section className="rw-card" aria-label="组合收益路径">
       <div className="rw-card-head">
-        <h2>组合收益：按什么顺序做，每加一项到多少</h2>
+        <h2>组合收益：两段各提升多少，每项措施占多少</h2>
         <div className="rw-tabs" role="tablist" aria-label="排列顺序">
           {(
             [
-              ["layer", "先组件级，后系统级"],
+              ["equal", "先组件级，后系统级"],
               ["gain", "按提升大小"],
             ] as const
           ).map(([id, name]) => (
@@ -1020,41 +1018,57 @@ function PathSection() {
           。
         </p>
       )}
-      <p className="rw-lead">
-        {staged
-          ? "每一段内按“在已选措施基础上提升最大”的顺序逐项加入。"
-          : `从现状 ${percent(path.base)} 出发，每一步加入“在已选措施基础上提升最大”的一项。`}
-        {staged ? "提升最大的" : "前"} {top.length} {staged ? "步" : "项"}（
-        {top.map((s) => s.name).join("、")}）合计 <b>{points(topGain)}</b>
-        ，占这组措施全部提升的 {percent(topGain / Math.max(total, 1e-9), 0)}
-        {staged ? "。" : "——这几项是必须做的。"}
-        {reached === null ? (
-          <>
-            {" "}
-            {count} 项全部做完到 <b>{percent(last.availability)}</b>
-            ，距目标 {percent(target)} 还差{" "}
-            <b>{((target - last.availability) * 100).toFixed(2)} pp</b>
-            ，差的部分见页面顶部的建议（先调参数，不够再加措施）。
-          </>
-        ) : (
-          <>
-            {" "}
-            做到第 <b>{reached}</b> 项达标（
-            {percent(path.steps[reached - 1].availability)}），全部 {count}{" "}
-            项做完到 <b>{percent(last.availability)}</b>。
-          </>
-        )}
-      </p>
+      {staged ? (
+        <p className="rw-lead">
+          每一段内各项措施不分先后：这一段的提升在段内各项之间平等分摊（对所有先后顺序取平均），各项相加等于这一段的提升；系统级在组件级全部做完的基础上算。占比最大的{" "}
+          {top.length} 项（{top.map((s) => s.name).join("、")}）合计{" "}
+          <b>{points(topGain)}</b>，占全部提升的{" "}
+          {percent(topGain / Math.max(total, 1e-9), 0)}。{count} 项全部做完到{" "}
+          <b>{percent(last.availability)}</b>
+          {met ? (
+            "，达到目标。"
+          ) : (
+            <>
+              ，距目标 {percent(target)} 还差{" "}
+              <b>{((target - last.availability) * 100).toFixed(2)} pp</b>
+              ，差的部分见页面顶部的建议。
+            </>
+          )}
+        </p>
+      ) : (
+        <p className="rw-lead">
+          从现状 {percent(path.base)}{" "}
+          出发，每一步加入“在已选措施基础上提升最大”的一项。前 {top.length} 项（
+          {top.map((s) => s.name).join("、")}）合计 <b>{points(topGain)}</b>
+          ，占这组措施全部提升的 {percent(topGain / Math.max(total, 1e-9), 0)}。
+          {reached === null ? (
+            <>
+              {" "}
+              {count} 项全部做完到 <b>{percent(last.availability)}</b>
+              ，距目标 {percent(target)} 还差{" "}
+              <b>{((target - last.availability) * 100).toFixed(2)} pp</b>
+              ，差的部分见页面顶部的建议（先调参数，不够再加措施）。
+            </>
+          ) : (
+            <>
+              {" "}
+              做到第 <b>{reached}</b> 项达标（
+              {percent(path.steps[reached - 1].availability)}），全部 {count}{" "}
+              项做完到 <b>{percent(last.availability)}</b>。
+            </>
+          )}
+        </p>
+      )}
       <div
         className="rw-path"
         role="table"
-        aria-label="按优先顺序逐项叠加措施后的系统可用度"
+        aria-label="逐项叠加措施后的系统可用度"
       >
         <div className="rw-path-row is-head" role="row">
           <span role="columnheader" className="is-num">
-            顺序
+            {staged ? "序号" : "顺序"}
           </span>
-          <span role="columnheader">加入的措施</span>
+          <span role="columnheader">措施</span>
           <span className="rw-path-track is-axis" role="columnheader">
             {ticks.map((tick) => (
               <i
@@ -1076,7 +1090,7 @@ function PathSection() {
             </i>
           </span>
           <span role="columnheader" className="is-num">
-            这一步
+            {staged ? "提升" : "这一步"}
           </span>
           <span role="columnheader" className="is-num">
             累计可用度
@@ -1109,8 +1123,7 @@ function PathSection() {
           const before = step.availability - step.gain,
             flat = Math.abs(step.gain) < 5e-6,
             after = reached !== null && index >= reached,
-            shifted =
-              step.partner && Math.abs(step.gain - step.standalone) >= 0.005;
+            measure = measureOf(step.id);
           // 分段时，在每一段的第一项前面加一行小计
           const layer = layerOf(step.category),
             opens =
@@ -1151,19 +1164,13 @@ function PathSection() {
                     {layer === "component"
                       ? "组件级"
                       : "系统级 · " + measureCategoryNames[step.category]}
+                    {measure && " · " + scopeText(model, measure)}
                   </small>
                   {flat && (
                     <small className="rw-path-note">
-                      {model.measures.find((m) => m.id === step.id)?.hold
+                      {measure?.hold
                         ? "现状已具备，参数不改进：留在方案里，不带来新的提升"
-                        : "排在这一步没有带来提升"}
-                    </small>
-                  )}
-                  {shifted && (
-                    <small className="rw-path-note">
-                      {step.partner!.kind === "overlap"
-                        ? `单独做 ${points(step.standalone)}；排在“${step.partner!.name}”之后只剩 ${points(step.gain)}，两者省的是同一段损失`
-                        : `单独做 ${points(step.standalone)}；有“${step.partner!.name}”在前，升到 ${points(step.gain)}`}
+                        : "没有带来提升"}
                     </small>
                   )}
                 </span>
@@ -1177,23 +1184,16 @@ function PathSection() {
                   />,
                   {
                     tabIndex: 0,
-                    "aria-label": `第 ${index + 1} 步加入 ${step.name}：${percent(before)} 到 ${percent(step.availability)}`,
+                    "aria-label": `${step.name}：${percent(before)} 到 ${percent(step.availability)}`,
                     ...tooltip.bind(
                       <>
                         <strong>{points(step.gain)}</strong>
                         <span>
-                          {step.name} · 排在第 {index + 1} 步的提升
+                          {step.name} ·{" "}
+                          {staged
+                            ? "在这一段里分摊到的提升"
+                            : `排在第 ${index + 1} 步的提升`}
                         </span>
-                        <strong>{points(step.standalone)}</strong>
-                        <span>单独做（其余都不做）</span>
-                        {shares.get(step.id)?.enabled && (
-                          <>
-                            <strong>
-                              {points(shares.get(step.id)!.shapley)}
-                            </strong>
-                            <span>当前设计里的分摊贡献</span>
-                          </>
-                        )}
                         <strong>
                           {percent(before)} → {percent(step.availability)}
                         </strong>
@@ -1221,7 +1221,7 @@ function PathSection() {
       </div>
       {model.measures.some((m) => !m.enabled) && (
         <p className="rw-hint">
-          没启用的措施不在这条路径里
+          没启用的措施不在这里
           {path.held.length > 0 &&
             "（其中标为“暂不优化”的：" +
               path.held
@@ -1230,39 +1230,9 @@ function PathSection() {
                 )
                 .join("、") +
               "）"}
-          ；它们各自值多少见页面最后折叠的“各措施值多少”。
+          ；它们各自值多少见页面最后折叠的“各措施和恢复链各环节值多少”。
         </p>
       )}
-      <details className="rw-subfold">
-        <summary>为什么这里的增量和右上“各措施的贡献”对不上</summary>
-        <div className="rw-explain is-inline rw-path-explain">
-          <p>
-            两边回答的问题不同。这里是<b>按最优顺序逐项加入的增量</b>
-            ：前面的措施已经做了，再加这一项还值多少；右上是把已启用措施的总提升按
-            Shapley 值<b>分摊</b>
-            ，等于对所有先后顺序取平均。措施之间有重叠时，同一项排在前面值得多、排在后面值得少。
-            {example && (
-              <>
-                {" "}
-                例如“{example.name}”：单独做 <b>{points(example.standalone)}</b>
-                ；排在“{example.partner!.name}”之后只剩{" "}
-                <b>{points(example.gain)}</b>
-                {shares.get(example.id)?.enabled && (
-                  <>
-                    ；右上的分摊值{" "}
-                    <b>{points(shares.get(example.id)!.shapley)}</b>{" "}
-                    介于两者之间
-                  </>
-                )}
-                。
-              </>
-            )}
-          </p>
-          <p>
-            排优先级看这里的顺序和增量；讲“这组措施里每一项功劳多大”看分摊值。还没达标时差的部分怎么补，见页面顶部的建议。
-          </p>
-        </div>
-      </details>
       {tooltip.node}
     </section>
   );
@@ -2237,29 +2207,30 @@ function FocusSection() {
 function Candidates({
   items,
   render,
-  limit = 3,
 }: {
   items: Measure[];
   render: (measure: Measure) => ReactNode;
-  limit?: number;
 }) {
-  const [all, setAll] = useState(false);
+  const [open, setOpen] = useState(false);
   if (!items.length) return null;
+  const names = items.slice(0, 2).map((m) => m.name);
   return (
     <>
-      <h4 className="rw-candidate-head">
-        候选 {items.length} 项<small>按启用后还能提升多少排序</small>
-      </h4>
-      <div className="rw-candidates">
-        {(all ? items : items.slice(0, limit)).map(render)}
-      </div>
-      {items.length > limit && (
-        <button className="rw-more" onClick={() => setAll(!all)}>
-          <ChevronDown size={15} aria-hidden />
-          {all
-            ? "只显示前 " + limit + " 项"
-            : `显示全部 ${items.length} 项候选`}
-        </button>
+      <button
+        className="rw-more"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <ChevronDown size={15} aria-hidden />
+        {open
+          ? `收起候选 ${items.length} 项`
+          : `候选 ${items.length} 项：${names.join("、")}${items.length > names.length ? " 等" : ""}`}
+      </button>
+      {open && (
+        <>
+          <p className="rw-hint">按启用后还能提升多少排序。</p>
+          <div className="rw-candidates">{items.map(render)}</div>
+        </>
       )}
     </>
   );
@@ -2464,7 +2435,7 @@ function MeasureCard({
                       onCommit={commit}
                     />
                   )}
-                  {effect.cap !== undefined && (
+                  {open && effect.cap !== undefined && (
                     <span className="rw-effect-cap">
                       最多做到
                       {effect.op === "reduce" ? (
@@ -2631,7 +2602,7 @@ function MeasureCard({
 }
 
 /** 同一套故障率和恢复能力放到不同规模下：目标、现状与设计后三条线。 */
-function ScaleCurves() {
+function ScaleCurves({ plain = false }: { plain?: boolean }) {
   const { model } = useWorkbench(),
     { cards } = model.scenario;
   const chart = useMemo(() => {
@@ -2664,8 +2635,8 @@ function ScaleCurves() {
         }),
     };
   }, [model, cards]);
-  return (
-    <Disclosure title="不同规模下的现状与设计后">
+  const content = (
+    <>
       <LineChart
         label="规模与可用度：目标曲线、现状与设计后"
         xLabel="规模（卡，对数刻度）"
@@ -2702,7 +2673,15 @@ function ScaleCurves() {
         同一套故障率和恢复能力放到不同规模下的可用度。现状与设计后的曲线随规模下降，是因为故障次数随卡数增加；固定数量的部件（如机房供配电）不随规模变化。圆点是第
         1 步给定的目标。
       </p>
-    </Disclosure>
+    </>
+  );
+  return plain ? (
+    <section className="rw-card" aria-label="不同规模下的现状与设计后">
+      <h2>不同规模下的现状与设计后</h2>
+      {content}
+    </section>
+  ) : (
+    <Disclosure title="不同规模下的现状与设计后">{content}</Disclosure>
   );
 }
 

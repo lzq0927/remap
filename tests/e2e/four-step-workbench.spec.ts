@@ -54,28 +54,32 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(
     scaleTarget.getByRole("img", { name: /规模与可用度/ }),
   ).toBeVisible();
-  // 单次故障后果大的模块单独指定目标，不参与按权重分配
-  await expect(page.getByRole("region", { name: "高后果模块" })).toContainText(
-    "已指定 99.999%",
-  );
+  // 单次故障后果大的模块单独指定目标，不参与按权重分配；说明收在“各模块目标的详细说明”里
+  await expect(page.getByRole("region", { name: "高后果模块" })).toHaveCount(0);
   const sitePower = allocation.getByRole("row", { name: /机房供配电/ });
   await expect(sitePower).toContainText("单独指定");
   await expect(sitePower).toContainText("年 1 次");
   const optical = allocation.getByRole("row", { name: /光模块/ });
-  // 默认按可达水平分配：预算按第 3 步方案做到的损失占比分，各模块都用掉预算的同一比例
+  // 默认按可达水平分配：预算按第 3 步方案做到的损失占比分，各模块占预算的比例相同；
+  // 默认方案（不含“漏检静默故障定期校验”）还差 1.11 pp，所以各模块都超出同一比例
   await expect(
     page.getByRole("radio", { name: /按可达水平分配/ }),
   ).toBeChecked();
-  // 分配方法与公式折叠着，点开才展开
+  // 分配方法、公式和单独指定目标的模块折叠着，点开才展开
   await expect(page.getByRole("region", { name: "分配依据" })).toHaveCount(0);
-  await page.getByText("为什么这样分配：方法与公式").click();
+  await page
+    .getByText("各模块目标的详细说明：分配方法、公式，以及单独指定目标的模块")
+    .click();
+  await expect(page.getByRole("region", { name: "高后果模块" })).toContainText(
+    "已指定 99.999%",
+  );
   await expect(page.getByRole("region", { name: "分配依据" })).toContainText(
     "wᵢ = ρᵢ′ / Σⱼ ρⱼ′",
   );
-  await expect(optical).toContainText("0.07 h");
-  await expect(optical).toContainText("0.06 h 占 85%");
+  await expect(optical).toContainText("0.04 h");
+  await expect(optical).toContainText("0.06 h 超 37%");
   await expect(allocation.getByRole("row", { name: /^HBM/ })).toContainText(
-    "占 85%",
+    "超 37%",
   );
   await page.getByRole("radio", { name: /ARINC/ }).check();
   await expect(optical).toContainText("2.06 h");
@@ -91,7 +95,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
     "wᵢ = ρᵢ / Σⱼ ρⱼ",
   );
   await page.getByRole("radio", { name: /按可达水平分配/ }).check();
-  await expect(optical).toContainText("0.07 h");
+  await expect(optical).toContainText("0.04 h");
   // 架构图的目标视图只标目标和预算，不带现状
   await expect(
     page.getByRole("region", { name: "架构上的目标" }),
@@ -205,10 +209,32 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
 
   // 第 3 步：措施分两层，Shapley 贡献、改进程度收益、组合路径与结论
   await page.getByRole("button", { name: "下一步：机制设计" }).click();
-  // 到第 3 步才出现设计后：默认方案 12 项措施，达到 95%
+  // 到第 3 步才出现设计后：默认方案 12 项措施（不含“漏检静默故障定期校验”）只到 93.89%
+  await expect(summary).toContainText("93.89%");
+  await expect(steps).toContainText("12 项措施");
+  await expect(steps).not.toContainText("设计达标");
+  const advice = page.getByRole("region", { name: "推荐方案" });
+  await expect(advice).toContainText("当前设计 93.89%，距目标还差 1.11 pp");
+  // 一轮推荐：最少再启用的正是“漏检静默故障定期校验”
+  await expect(advice).toContainText(
+    "最少再启用 漏检静默故障定期校验（共 1 项），可达到 95.46%",
+  );
+  // 组合收益：两段内各项不分先后，平等分摊这一段的提升；小字写对哪些对象、故障模式生效
+  const path = page.getByRole("region", { name: "组合收益路径" });
+  await expect(path).toContainText(
+    "系统级高可用机制 7 项，单次等效损失 8.4 分钟 → 2.1 分钟，备卡冗余 13.00% → 1.80%，可用度 +20.57 pp 到 93.89%",
+  );
+  await expect(path).toContainText(
+    "12 项全部做完到 93.89%，距目标 95.00% 还差 1.11 pp",
+  );
+  await expect(path).not.toContainText("漏检静默故障定期校验");
+  await expect(path.getByRole("row", { name: /^6 容错组网/ })).toContainText(
+    "+10.16 pp",
+  );
+  // 采用建议后 13 项，达到 95%
+  await advice.getByRole("button", { name: "采用建议" }).click();
   await expect(summary).toContainText("95.46%");
   await expect(steps).toContainText("13 项措施 · 设计达标");
-  const advice = page.getByRole("region", { name: "推荐方案" });
   await expect(advice).toContainText(
     "当前设计已达标：设计后 95.46%，余量 +0.46 pp",
   );
@@ -230,7 +256,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(contribution).toContainText("+35.63 pp");
   // 分摊值与“单独做”“最后加”并列给出，并解释先后顺序造成的差别
   await expect(contribution).toContainText(
-    "单独做 +14.22 pp · 最后加 +3.06 pp",
+    "单独做 +14.22 pp · 最后加 +3.07 pp",
   );
   // 参数可调：把静默检出率降到 80% 就不达标；一轮推荐不加机制，只把这个参数加码
   const coverage = page.getByLabel("静默故障在线检测 · 检出率", {
@@ -241,7 +267,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await coverage.press("Enter");
   await expect(summary).toContainText("93.89%");
   await expect(advice).toContainText(
-    "不用再加机制，调整 1 个参数即可达到 95.04%",
+    "不用再加机制，调整 1 个参数即可达到 95.03%",
   );
   const tune = advice.getByRole("list", { name: "建议调整的参数" });
   await expect(tune.getByRole("listitem")).toHaveCount(1);
@@ -251,7 +277,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await advice.getByRole("button", { name: "采用建议" }).click();
   await expect(advice).toContainText("当前设计已达标");
   await expect(coverage).toHaveValue("91");
-  await expect(summary).toContainText("95.04%");
+  await expect(summary).toContainText("95.03%");
   // 改回计划值 95%
   await coverage.fill("95");
   await coverage.press("Enter");
@@ -284,22 +310,20 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(
     processCard.getByRole("switch", { name: "停用 进程重调度" }),
   ).toBeChecked();
-  await system
-    .getByRole("button", { name: /显示全部 \d+ 项候选/ })
-    .first()
-    .click();
-  await expect(system).toContainText("链路透明恢复");
+  // 候选项每类收成一行，点开才列出
+  await expect(system).not.toContainText("静默故障干净 step 恢复");
+  await system.getByRole("button", { name: /^候选 9 项：/ }).click();
+  await expect(system).toContainText("静默故障干净 step 恢复");
   // 弹性恢复成功即恢复、不再走 CKPT 回滚：是系统级里检测恢复类贡献最大的一项
   await expect(
     page.getByRole("article").filter({ hasText: "弹性恢复" }).first(),
-  ).toContainText("+8.63 pp");
-  const path = page.getByRole("region", { name: "组合收益路径" });
-  // 默认按“先组件级，后系统级”分两段排，每段有小计；各段提升多少由模型算出
+  ).toContainText("+8.64 pp");
+  // 默认按“先组件级，后系统级”分两段，每段有小计；各段提升多少由模型算出
   await expect(path).toContainText(
-    "从现状 59.83% 出发，分 2 段做：组件级高可用 5 项，MTBF 17 分钟 → 47.2 分钟，可用度 +13.50 pp 到 73.33%",
+    "从现状 59.83% 出发，分 2 段做：组件级高可用 5 项，MTBF 17 分钟 → 47.1 分钟，可用度 +13.49 pp 到 73.31%",
   );
   await expect(path).toContainText(
-    "系统级高可用机制 8 项，单次等效损失 8.4 分钟 → 79 秒，备卡冗余 13.00% → 1.80%，可用度 +22.13 pp 到 95.46%",
+    "系统级高可用机制 8 项，单次等效损失 8.4 分钟 → 79 秒，备卡冗余 13.00% → 1.80%，可用度 +22.14 pp 到 95.46%",
   );
   await expect(path).toContainText("第一段 · 组件级高可用（升 MTBF）");
   await expect(path).toContainText(
@@ -308,38 +332,48 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(path).not.toContainText("第三段");
   // 现状那根柱子压短：横轴从 50% 起
   await expect(path).toContainText("横轴从 50% 起，柱子左端已截断");
-  // 只排已启用的 13 项，和上面打开的机制一一对应：有漏检静默故障定期校验，没有未启用的算子 ABFT 校验
-  await expect(path).toContainText("全部 13 项做完到 95.46%");
+  // 只列已启用的 13 项，和上面打开的机制一一对应：有漏检静默故障定期校验，没有未启用的算子 ABFT 校验
+  await expect(path).toContainText("每一段内各项措施不分先后");
+  await expect(path).toContainText("13 项全部做完到 95.46%，达到目标");
+  // 段内平等分摊：组件级五项相加 +13.49，光模块占 +8.56；每项下面写对哪些对象、故障模式生效
+  const opticalStep = path.getByRole("row", {
+    name: /^1 Hi-One 下一代光模块/,
+  });
+  await expect(opticalStep).toContainText("+8.56 pp");
+  await expect(opticalStep).toContainText("68.39%");
+  await expect(opticalStep).toContainText(
+    "组件级 · 光模块与光链路：光模块光链路失效",
+  );
   await expect(
-    path.getByRole("row", { name: /^1 Hi-One 下一代光模块/ }),
-  ).toContainText("67.75%");
-  // 备卡冗余（容错组网）排在系统级里，是系统级收益最大的一项；亚健康自感知整体算一项
+    path.getByRole("row", { name: /^3 HBM 新纠错技术/ }),
+  ).toContainText("HBM：不可纠正错误");
+  // 备卡冗余（容错组网）在系统级里，是系统级占比最大的一项；亚健康自感知整体算一项
   const fabricStep = path.getByRole("row", { name: /^6 容错组网/ });
-  await expect(fabricStep).toContainText("+9.44 pp");
-  await expect(fabricStep).toContainText("82.77%");
-  // 漏检静默故障定期校验是本工作台补的一项：压测 60%、检出率 95% 时，不补它到不了 95%
+  await expect(fabricStep).toContainText("+10.27 pp");
+  await expect(fabricStep).toContainText("83.58%");
+  await expect(fabricStep).toContainText("全系统：降级调度的颗粒度");
   await expect(
-    path.getByRole("row", { name: /^8 漏检静默故障定期校验/ }),
-  ).toContainText("+2.98 pp");
+    path.getByRole("row", { name: /^9 漏检静默故障定期校验/ }),
+  ).toContainText("+1.98 pp");
   await expect(
-    path.getByRole("row", { name: /^9 亚健康自感知/ }),
-  ).toContainText("+0.90 pp");
+    path.getByRole("row", { name: /^11 亚健康自感知/ }),
+  ).toContainText("亚健康故障 3 种");
   await expect(
-    path.getByRole("row", { name: /^11 静默故障在线检测/ }),
-  ).toContainText("95.45%");
+    path.getByRole("row", { name: /^10 静默故障在线检测/ }),
+  ).toContainText("94.28%");
   await expect(path).not.toContainText("算子 ABFT 实时矩阵校验");
   await expect(path.getByRole("row", { name: /^13 进程重调度/ })).toContainText(
     "参数不改进",
   );
-  // 也可以改成不分层、按提升大小排
+  // 不再写“单独做多少”，也不再解释和右上角对不上
+  await expect(path).not.toContainText("单独做");
+  await expect(path).not.toContainText("对不上");
+  // 也可以改成不分层、按提升大小逐项加入
   await path.getByRole("tab", { name: "按提升大小" }).click();
   await expect(path.getByRole("row", { name: /^1 弹性恢复/ })).toContainText(
     "+14.22 pp",
   );
   await path.getByRole("tab", { name: "先组件级，后系统级" }).click();
-  await expect(path).toContainText(
-    "为什么这里的增量和右上“各措施的贡献”对不上",
-  );
   // 结论紧跟在组合收益后面，恢复链保留；其余几节折叠在最后，点开才展开
   const focus = page.getByRole("region", { name: "重点措施结论" });
   await expect(focus).toContainText("这组措施可达 95.46%");
@@ -354,7 +388,9 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   expect(pathY).toBeLessThan(focusY);
   expect(focusY).toBeLessThan(chainY);
   expect(chainY).toBeLessThan(
-    await foldAt("各措施值多少：按计划做到的收益，和做到极限的收益"),
+    await foldAt(
+      "各措施和恢复链各环节值多少：按计划、做到极限，做到多少才划算",
+    ),
   );
   // 设计前后的恢复链对照放在第 3 步：弹性恢复成功即恢复，失败才走 CKPT 回滚
   await designChain.getByText("每一环的概率 × 时间，以及这一级值多少").click();
@@ -378,7 +414,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   ).toContainText("每次反而多花");
   // 各措施值多少
   await page
-    .getByText("各措施值多少：按计划做到的收益，和做到极限的收益")
+    .getByText("各措施和恢复链各环节值多少：按计划、做到极限，做到多少才划算")
     .click();
   await benefit.getByRole("button", { name: /^显示全部/ }).click();
   await expect(benefit.getByRole("row", { name: /^进程重调度/ })).toContainText(
@@ -388,15 +424,12 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
     benefit.getByRole("row", { name: /^CKPT 回滚优化/ }),
   ).toContainText("+0.60 pp");
   // 恢复链各环节值多少：弹性恢复成功即恢复之后，240 秒的进程重调度反而多花时间
-  await page
-    .getByText("恢复链各环节值多少：机制落在哪一环，做到多少才划算")
-    .click();
   const stages = page.getByRole("region", { name: "恢复链各环节的价值" });
   const processStage = stages.getByRole("row", { name: /^进程重调度/ });
-  await expect(processStage).toContainText("−0.71 pp");
+  await expect(processStage).toContainText("−0.72 pp");
   await expect(processStage).toContainText("按现在的耗时，成功率 100% 也不够");
   await expect(stages.getByRole("row", { name: /^弹性恢复/ })).toContainText(
-    "+3.06 pp",
+    "+3.07 pp",
   );
   // 现状下还没有弹性恢复：进程重调度失败不耗时，能成功就不亏
   await stages.getByRole("tab", { name: "现状" }).click();
@@ -405,7 +438,9 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(processStage).toContainText("划算");
   await stages.getByRole("tab", { name: "设计后" }).click();
   // 贡献与相互作用：单项收益之和与合计的差来自相互作用；每项措施给出定位
-  await page.getByText("贡献与相互作用：谁贡献多少，谁和谁重叠").click();
+  await page
+    .getByText("相互作用与设计甜点：谁和谁重叠，每个参数做到哪里合适")
+    .click();
   const interact = page.getByRole("region", { name: "贡献与相互作用" });
   await expect(interact).toContainText(
     "重叠最大的是“弹性恢复”和“CKPT 回滚优化”（−6.13 pp）",
@@ -418,7 +453,6 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(interact).toContainText("备卡冗余");
   await expect(interact).toContainText("+9.66 pp");
   // 设计甜点：稳健目标 = 目标 + 余量；没到时给出加码参数或补措施的路线
-  await page.getByText("设计甜点：每个参数做到哪里合适").click();
   const sweet = page.getByRole("region", { name: "设计甜点" });
   await expect(sweet).toContainText("= 96.00%");
   const route = sweet.getByRole("group", { name: "走到甜点的路线" });
@@ -429,7 +463,9 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
     route.getByRole("row", { name: /加码 漏检静默故障定期校验/ }),
   ).toContainText("+0.27 pp");
   await expect(route).not.toContainText("进程重调度");
-  await page.getByText("计算过程：从参数到可用度").click();
+  await page
+    .getByText("计算过程与依据：从参数到可用度，各模块明细，设计方法")
+    .click();
   await expect(
     page.getByRole("region", { name: "可用度计算过程" }),
   ).toContainText("= 95.46%");
@@ -622,12 +658,12 @@ test("基础库配置：故障模式库、措施库和架构模块可以增删�
   await dialog.getByLabel("光模块光链路失效").check();
   await dialog.getByRole("button", { name: "添加并启用" }).click();
   await expect(measures.getByRole("row")).toHaveCount(32);
-  await expect(summary).not.toContainText("95.46%");
+  await expect(summary).not.toContainText("93.89%");
   // 适用比例直接在表中调整
   const share = measures.getByLabel("光模块链路冗余 的适用比例（%）");
   await share.fill("0");
   await share.press("Enter");
-  await expect(summary).toContainText("95.46%");
+  await expect(summary).toContainText("93.89%");
 
   // 架构模块：可以指定每个模块标注在架构图的哪个硬件上
   await page.getByRole("tab", { name: /架构模块/ }).click();
@@ -651,7 +687,7 @@ test("基础库配置：故障模式库、措施库和架构模块可以增删�
   await expect(diagram).toContainText("没有画在图上的模块");
   await expect(
     diagram.getByRole("button", { name: /^节点与板级，可用度现状/ }),
-  ).toContainText("468 FIT");
+  ).toContainText("492 FIT");
 
   await expect
     .poll(

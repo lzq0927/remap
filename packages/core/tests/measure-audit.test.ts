@@ -16,6 +16,16 @@ import {
   verify,
 } from "../src/index";
 
+/**
+ * 达标的参考方案：默认场景再启用“漏检静默故障定期校验”。
+ * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 93.9%。
+ */
+function metModel() {
+  const model = defaultCoreModel();
+  model.measures.find((m) => m.id === "sdc-audit")!.enabled = true;
+  return model;
+}
+
 describe("阶段节省与MTBF单项收益审计", () => {
   it("阶段节省只减少64.8秒，保留校准残差；不与更快路径再次相减", () => {
     const model = novemberReferenceScenario();
@@ -135,7 +145,7 @@ describe("阶段节省与MTBF单项收益审计", () => {
     }
   });
   it("旧任务里弹性恢复“成功后再走 CKPT 回滚”的走法能被识别，并显式改成成功即恢复", () => {
-    const current = defaultCoreModel();
+    const current = metModel();
     expect(auditRecoveryRoute(current)).toEqual([]);
     // 还原成 2026-12-13 之前保存的走法：成功后再走 CKPT 回滚，失败转人工
     const old = structuredClone(current),

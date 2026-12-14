@@ -228,93 +228,6 @@ export default function StepAllocate() {
         </section>
 
         <div className="rw-stack">
-          <section className="rw-card" aria-label="高后果模块">
-            <div className="rw-card-head">
-              <h2>单次故障后果很大的模块：单独定目标</h2>
-            </div>
-            <p className="rw-hint">
-              多数故障每周发生很多次、每次损失很小，窗口损失接近平均值，按平均损失分预算即可。少数事件发生得少（每个窗口不到{" "}
-              {consequenceRareLimit} 次），但一次就吃掉窗口预算的一大块（这里按
-              ≥ {percent(consequenceThreshold, 0)}{" "}
-              计）：平均下来很小，可只要发生，这个窗口就不达标。它们该约束的是“发生的概率”，所以目标单独指定，先从总预算里扣除。恢复能力按当前设计计。
-            </p>
-            {consequences.length === 0 ? (
-              <p className="rw-empty">
-                按当前设计，没有少见且单次损失达到窗口预算{" "}
-                {percent(consequenceThreshold, 0)} 的事件。
-              </p>
-            ) : (
-              <div className="rw-table-wrap">
-                <table className="rw-table">
-                  <thead>
-                    <tr>
-                      <th>模块</th>
-                      <th className="is-num">最重的一次损失</th>
-                      <th className="is-num">占窗口预算</th>
-                      <th className="is-num">发生频次</th>
-                      <th className="is-num">一个窗口内发生的概率</th>
-                      <th>目标</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {consequences.map((row) => {
-                      const module = model.modules.find(
-                          (m) => m.id === row.id,
-                        )!,
-                        pinned = module.fixedTarget !== null;
-                      return (
-                        <tr key={row.id}>
-                          <td>{row.name}</td>
-                          <td className="is-num is-strong">
-                            {duration(row.worstLossHours)}
-                          </td>
-                          <td className="is-num">
-                            {percent(row.budgetShare, 0)}
-                          </td>
-                          <td className="is-num">
-                            {frequency(row.eventsPerWindow * (168 / window))}
-                          </td>
-                          <td className="is-num">
-                            {percent(
-                              row.windowRisk,
-                              row.windowRisk < 0.01 ? 2 : 1,
-                            )}
-                          </td>
-                          <td>
-                            {pinned ? (
-                              <Status tone="good">
-                                已指定 {percent(module.fixedTarget!, 3)}
-                              </Status>
-                            ) : (
-                              <button
-                                className="rw-button is-small"
-                                onClick={() =>
-                                  setFixed(
-                                    row.id,
-                                    Number(row.suggestedTarget.toFixed(5)),
-                                  )
-                                }
-                              >
-                                <Pin size={14} aria-hidden />
-                                指定为 {percent(row.suggestedTarget, 3)}
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            <p className="rw-hint">
-              建议值的来历：允许不达标的窗口比例（1 −{" "}
-              {percent(model.scenario.passRatio, 0)}
-              ）拿出一半，平均分给上面这些模块，换算成各自允许的发生频次，再乘单次损失得到目标。也可以在下表里直接填写，例如供电填
-              99.999%。
-            </p>
-          </section>
-
           <section className="rw-card" aria-label="分配结果">
             <div className="rw-card-head">
               <h2>各模块的目标</h2>
@@ -623,7 +536,10 @@ export default function StepAllocate() {
               )}
           </section>
 
-          <Fold title="为什么这样分配：方法与公式">
+          <Fold
+            multi
+            title="各模块目标的详细说明：分配方法、公式，以及单独指定目标的模块"
+          >
             <section className="rw-card rw-explain" aria-label="分配依据">
               <h2>为什么这样分配</h2>
               <ol>
@@ -682,6 +598,93 @@ export default function StepAllocate() {
               <p className="rw-hint">
                 <strong>适用范围：</strong>
                 {info.fit}
+              </p>
+            </section>
+            <section className="rw-card" aria-label="高后果模块">
+              <div className="rw-card-head">
+                <h2>单独指定目标的模块：少见但一次损失很大</h2>
+              </div>
+              <p className="rw-hint">
+                多数故障每周发生很多次、每次损失很小，窗口损失接近平均值，按平均损失分预算即可。少数事件发生得少（每个窗口不到{" "}
+                {consequenceRareLimit}{" "}
+                次），但一次就吃掉窗口预算的一大块（这里按 ≥{" "}
+                {percent(consequenceThreshold, 0)}{" "}
+                计）：平均下来很小，可只要发生，这个窗口就不达标。它们该约束的是“发生的概率”，所以目标单独指定，先从总预算里扣除。恢复能力按当前设计计。
+              </p>
+              {consequences.length === 0 ? (
+                <p className="rw-empty">
+                  按当前设计，没有少见且单次损失达到窗口预算{" "}
+                  {percent(consequenceThreshold, 0)} 的事件。
+                </p>
+              ) : (
+                <div className="rw-table-wrap">
+                  <table className="rw-table">
+                    <thead>
+                      <tr>
+                        <th>模块</th>
+                        <th className="is-num">最重的一次损失</th>
+                        <th className="is-num">占窗口预算</th>
+                        <th className="is-num">发生频次</th>
+                        <th className="is-num">一个窗口内发生的概率</th>
+                        <th>目标</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {consequences.map((row) => {
+                        const module = model.modules.find(
+                            (m) => m.id === row.id,
+                          )!,
+                          pinned = module.fixedTarget !== null;
+                        return (
+                          <tr key={row.id}>
+                            <td>{row.name}</td>
+                            <td className="is-num is-strong">
+                              {duration(row.worstLossHours)}
+                            </td>
+                            <td className="is-num">
+                              {percent(row.budgetShare, 0)}
+                            </td>
+                            <td className="is-num">
+                              {frequency(row.eventsPerWindow * (168 / window))}
+                            </td>
+                            <td className="is-num">
+                              {percent(
+                                row.windowRisk,
+                                row.windowRisk < 0.01 ? 2 : 1,
+                              )}
+                            </td>
+                            <td>
+                              {pinned ? (
+                                <Status tone="good">
+                                  已指定 {percent(module.fixedTarget!, 3)}
+                                </Status>
+                              ) : (
+                                <button
+                                  className="rw-button is-small"
+                                  onClick={() =>
+                                    setFixed(
+                                      row.id,
+                                      Number(row.suggestedTarget.toFixed(5)),
+                                    )
+                                  }
+                                >
+                                  <Pin size={14} aria-hidden />
+                                  指定为 {percent(row.suggestedTarget, 3)}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <p className="rw-hint">
+                建议值的来历：允许不达标的窗口比例（1 −{" "}
+                {percent(model.scenario.passRatio, 0)}
+                ）拿出一半，平均分给上面这些模块，换算成各自允许的发生频次，再乘单次损失得到目标。也可以在下表里直接填写，例如供电填
+                99.999%。
               </p>
             </section>
           </Fold>

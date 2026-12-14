@@ -18,6 +18,16 @@ import {
   type Ladder,
 } from "../src/index";
 
+/**
+ * 达标的参考方案：默认场景再启用“漏检静默故障定期校验”。
+ * 默认场景里这一项不启用（用户 2026-12-14 确认），方案只到 93.9%。
+ */
+function metModel() {
+  const model = defaultCoreModel();
+  model.measures.find((m) => m.id === "sdc-audit")!.enabled = true;
+  return model;
+}
+
 /** 手算用的故障模式：检出率 100%、不计检测和回滚重算，单次损失只由恢复链决定。 */
 const chain = (ladder: Ladder) => ({
   coverage: 1,
@@ -107,7 +117,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
   });
 
   it("默认场景：现状里进程重调度不亏；有了成功即恢复的弹性恢复之后，240 秒的进程重调度反而多花时间", () => {
-    const model = defaultCoreModel(),
+    const model = metModel(),
       baseline = systemStageValues(model, applyMeasures(model, new Set())),
       design = systemStageValues(model),
       level = (list: typeof design, id: string) =>
@@ -142,7 +152,7 @@ describe("恢复链环节的价值与盈亏平衡点", () => {
 
   it("接力参数在解析评估、快速求值和独立仿真里是同一口径，并随措施一起变化", () => {
     const model: CoreModel = coreModelSchema.parse({
-      ...defaultCoreModel(),
+      ...metModel(),
       schemaVersion: coreModelVersion,
     });
     // 没有弹性恢复时硬件故障后的回滚只有 80% 成功；弹性恢复换好资源后 99%

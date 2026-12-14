@@ -1,4 +1,5 @@
 import {
+  faultKindNames,
   isRatioParam,
   isScenarioParam,
   makeLadder,
@@ -137,6 +138,26 @@ export function targetText(model: CoreModel, measure: Measure) {
   return modules.length > 3
     ? `${modules.slice(0, 2).join("、")} 等 ${modules.length} 个模块`
     : modules.join("、");
+}
+
+/** 措施对哪些对象、哪些故障模式生效：一行短说明。 */
+export function scopeText(model: CoreModel, measure: Measure) {
+  if (!measure.modeIds.length)
+    return measure.effects.every((e) => e.param === "reserve")
+      ? "全系统：降级调度的颗粒度"
+      : "全系统：公共开销";
+  const target = targetText(model, measure),
+    modes = model.modes.filter((mode) => measure.modeIds.includes(mode.id)),
+    kinds = (["hard", "sdc", "slow"] as const).filter((kind) =>
+      modes.some((mode) => mode.kind === kind),
+    );
+  return (
+    target +
+    "：" +
+    (modes.length <= 2
+      ? modes.map((mode) => mode.name).join("、")
+      : `${kinds.map((kind) => faultKindNames[kind]).join("、")}故障 ${modes.length} 种`)
+  );
 }
 
 /** 新故障模式的默认参数：取默认场景中断类故障的检测与恢复链。 */
