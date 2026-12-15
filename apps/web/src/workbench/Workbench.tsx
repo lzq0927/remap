@@ -27,6 +27,7 @@ import {
   auditRecoveryRoute,
   correctRecoveryRoute,
   novemberReferenceScenario,
+  tenThousandCardScenario,
   targetAtScale,
   targetFromCurve,
   type Analysis,
@@ -412,6 +413,23 @@ export default function Workbench({
                     载入域级约束场景
                   </button>
                 )}
+                <button
+                  role="menuitem"
+                  title="1 万卡的独立输入：目标 98.5%，现状 MTBF 30 小时，光模块换 Hi-One 后 MTBF 1200 小时；不设备卡和容错组网，检查点公共开销单列。与默认的 50 万卡场景互不影响，“恢复默认场景”可回到 50 万卡"
+                  onClick={() => {
+                    if (
+                      confirmAction(
+                        "载入后会用 1 万卡场景替换当前任务的全部参数（规模、目标、故障模式和措施）；之后可用“恢复默认场景”回到 50 万卡。继续？",
+                      )
+                    )
+                      update((d) => {
+                        delete d.requirements;
+                        Object.assign(d, tenThousandCardScenario());
+                      });
+                  }}
+                >
+                  载入 1 万卡场景
+                </button>
                 {!isStatic && (
                   <button
                     role="menuitem"

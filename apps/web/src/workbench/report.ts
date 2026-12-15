@@ -3,6 +3,7 @@ import {
   applyMeasures,
   assess,
   auditLibraryMeasures,
+  checkpointOverhead,
   evidenceStateNames,
   faultKindNames,
   layerOf,
@@ -12,6 +13,7 @@ import {
   measureLayerNames,
   measureLayers,
   measureScaleStudy,
+  pathStageOf,
   priorityPath,
   type Analysis,
   type CoreModel,
@@ -100,6 +102,9 @@ export function buildReport(
               : `单次等效损失 ${duration(level.mttrHours)} → ${duration(next.mttrHours)}` +
                 (next.reserve < level.reserve - 1e-9
                   ? `，备卡冗余 ${percent(level.reserve)} → ${percent(next.reserve)}`
+                  : "") +
+                (ids.some((m) => pathStageOf(m) === "overhead")
+                  ? `，检查点公共开销 ${percent(checkpointOverhead(level))} → ${percent(checkpointOverhead(next))}`
                   : "");
         parts.push(
           `${measureLayerNames[layer]} ${ids.length} 项（${change}）${points(next.availability - level.availability)}，到 ${percent(next.availability)}`,

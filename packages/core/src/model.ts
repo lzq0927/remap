@@ -352,6 +352,23 @@ export const measureLayerNames: Record<MeasureLayer, string> = {
   component: "组件级高可用",
   system: "系统级高可用机制",
 };
+/**
+ * 组合收益分段：组件级、系统级之外，只改检查点公共开销（不动任何故障参数）的措施单列一段“公共开销”。
+ * 开销和别的参数写在同一项措施里的（如默认场景的 CKPT 回滚优化），仍算在系统级。
+ */
+export const pathStages = [...measureLayers, "overhead"] as const;
+export type PathStage = (typeof pathStages)[number];
+export const pathStageNames: Record<PathStage, string> = {
+  ...measureLayerNames,
+  overhead: "公共开销",
+};
+export const pathStageOf = (measure: {
+  category: MeasureCategory;
+  effects: readonly { param: string }[];
+}): PathStage =>
+  measure.effects.every((e) => e.param === "overhead")
+    ? "overhead"
+    : layerOf(measure.category);
 /** 按措施改变的第一个参数推断它的类别。 */
 export function categoryOfParam(param: MeasureParam): MeasureCategory {
   if (param === "fit") return "prevent";

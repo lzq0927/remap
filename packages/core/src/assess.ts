@@ -32,6 +32,11 @@ export interface ResolvedParameters {
 /** 公共开销与备卡冗余合成一个“与故障无关的损耗占比”。 */
 export const combineOverhead = (overhead: number, reserve: number) =>
   reserve ? 1 - (1 - overhead) * (1 - reserve) : overhead;
+/** 反过来：从合成后的“与故障无关的损耗”里扣掉备卡冗余，得到检查点公共开销。 */
+export const checkpointOverhead = (state: {
+  overhead: number;
+  reserve?: number;
+}) => 1 - (1 - state.overhead) / (1 - (state.reserve ?? 0));
 
 const bounded = (param: MeasureParam, value: number) =>
   isRatioParam(param) ? Math.min(1, Math.max(0, value)) : Math.max(0, value);

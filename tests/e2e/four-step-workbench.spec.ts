@@ -803,3 +803,58 @@ test("专家模式保留经典工作台，并可返回四步工作台", async ({
     page.getByRole("navigation", { name: "四步工作流" }),
   ).toBeVisible();
 });
+
+test("1 万卡场景：从“更多操作”载入，结果按模型算出；恢复默认回到 50 万卡", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("dialog", (dialog) => void dialog.accept());
+  const task = await (
+    await request.post("/api/tasks", {
+      data: { name: "万卡场景 " + Date.now() },
+    })
+  ).json();
+  await page.goto("/?task=" + task.id);
+  const steps = page.getByRole("navigation", { name: "四步工作流" }),
+    summary = page.getByRole("region", { name: "场景与结论" });
+  await expect(summary).toContainText("95.00%");
+
+  await page.getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "载入 1 万卡场景" }).click();
+  await expect(summary).toContainText("98.50%");
+  await expect(page.getByLabel("规模")).toHaveValue("10000");
+
+  // 第 2 步：现状 97.13%，MTBF 30 小时；光模块 MTBF 也是器件数据的 30 小时
+  await steps.getByRole("button", { name: /可用度评估/ }).click();
+  await expect(summary).toContainText("97.13%");
+  await expect(page.getByRole("main")).toContainText("MTBF 30 小时");
+
+  // 第 3 步：设计后 98.60%；组合收益分组件级、系统级、公共开销三段
+  await steps.getByRole("button", { name: /机制设计/ }).click();
+  await expect(summary).toContainText("98.60%");
+  const path = page.getByRole("region", { name: "组合收益路径" });
+  await expect(path).toContainText("三段各提升多少");
+  await expect(path).toContainText("MTBF 30 小时 → 52.7 小时");
+  await expect(path).toContainText("单次等效损失改进到 3.1 分钟");
+  await expect(path).toContainText("检查点公共开销 1.70% → 1.30%");
+  await expect(path).toContainText("第三段 · 公共开销");
+  await expect(path).toContainText("目标 98.5%");
+  await expect(path).toContainText("故障快恢");
+  await expect(path).not.toContainText("容错组网");
+  const verdict = page.getByRole("region", { name: "重点措施结论" });
+  await expect(verdict).toContainText("检查点保存开销优化");
+  await expect(verdict.getByText("必须做", { exact: true })).toHaveCount(3);
+
+  // 恢复默认场景：回到 50 万卡，结果不变
+  await page.getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "恢复默认场景" }).click();
+  await expect(page.getByLabel("规模")).toHaveValue("500000");
+  await expect(summary).toContainText("59.82%");
+  await expect(summary).toContainText("95.98%");
+  await expect(path).toContainText("两段各提升多少");
+  await expect(path).not.toContainText("公共开销 1 项");
+  expect(errors).toEqual([]);
+});

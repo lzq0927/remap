@@ -1,6 +1,7 @@
 import {
   applyMeasures,
   assess,
+  checkpointOverhead,
   createEvaluator,
   effectSweep,
   evidenceStateNames,
@@ -14,6 +15,7 @@ import {
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
+  pathStageOf,
   ROBUST_MARGIN,
   priorityPath,
   readParam,
@@ -912,9 +914,17 @@ export function buildBrief(
     },
     stageText = `组件级 ${points(stageGain.component)}，系统级 ${points(stageGain.system)}`,
     // 系统级这一段里备卡冗余的变化
-    reserveText = reserveCut
-      ? `备卡冗余 ${percent(afterComponent.reserve)} → ${percent(after.reserve)}`
-      : "",
+    // 方案里单列了只改检查点公共开销的措施时，把开销的变化也写出来
+    reserveText = [
+      reserveCut
+        ? `备卡冗余 ${percent(afterComponent.reserve)} → ${percent(after.reserve)}`
+        : "",
+      enabled.some((m) => pathStageOf(m) === "overhead")
+        ? `检查点公共开销 ${percent(checkpointOverhead(afterComponent))} → ${percent(checkpointOverhead(after))}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("，"),
     minimum = minimumDegrees(model, [...enabledIds]),
     // 逐项“只去掉这一项、其余照做”重新评估，得到哪些必须做
     need = new Map(necessity(model, [...enabledIds]).map((n) => [n.id, n])),

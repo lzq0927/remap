@@ -1,4 +1,10 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ChevronDown,
   Lightbulb,
@@ -12,6 +18,7 @@ import {
   applyMeasures,
   assess,
   auditLibraryMeasures,
+  checkpointOverhead,
   correctLibraryMeasures,
   createEvaluator,
   doseResponse,
@@ -28,6 +35,9 @@ import {
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
+  pathStageNames,
+  pathStageOf,
+  pathStages,
   ROBUST_MARGIN,
   type Necessity,
   priorityPath,
@@ -47,6 +57,7 @@ import {
   type MeasureLayer,
   type MeasureParam,
   type PathOrder,
+  type PathStage,
   type SweetMove,
   type SweetSpot,
 } from "../../../../packages/core/src/index";
@@ -881,24 +892,29 @@ function BenefitSection() {
 
 /** 组合收益路径：扣除相互重叠后，按收益从大到小逐项叠加，画成瀑布。 */
 type StageState = ReturnType<typeof assess>["system"];
-type Segment = { layer: MeasureLayer; from: StageState; to: StageState };
+type Segment = { layer: PathStage; from: StageState; to: StageState };
 const reserveCut = (segment: Segment) =>
   segment.to.reserve < segment.from.reserve - 1e-9;
-// 每一段动的是哪个量：组件级升 MTBF；系统级降 MTTR，方案里有容错组网时还减少备卡冗余
+// 每一段动的是哪个量：组件级升 MTBF；系统级降 MTTR，方案里有容错组网时还减少备卡冗余；
+// 只改检查点公共开销的措施单列一段
 const stageLever = (segment: Segment) =>
   segment.layer === "component"
     ? "升 MTBF"
-    : reserveCut(segment)
-      ? "降 MTTR、减少备卡冗余"
-      : "降 MTTR";
+    : segment.layer === "overhead"
+      ? "降检查点开销"
+      : reserveCut(segment)
+        ? "降 MTTR、减少备卡冗余"
+        : "降 MTTR";
 const stageChange = (segment: Segment) =>
   segment.layer === "component"
     ? `MTBF ${duration(segment.from.mtbfHours)} → ${duration(segment.to.mtbfHours)}`
-    : // 只写改进到多少：这一段的起点是组件级做完之后的值，不是现状
-      `单次等效损失改进到 ${duration(segment.to.mttrHours)}` +
-      (reserveCut(segment)
-        ? `，备卡冗余 ${percent(segment.from.reserve)} → ${percent(segment.to.reserve)}`
-        : "");
+    : segment.layer === "overhead"
+      ? `检查点公共开销 ${percent(checkpointOverhead(segment.from))} → ${percent(checkpointOverhead(segment.to))}`
+      : // 只写改进到多少：这一段的起点是组件级做完之后的值，不是现状
+        `单次等效损失改进到 ${duration(segment.to.mttrHours)}` +
+        (reserveCut(segment)
+          ? `，备卡冗余 ${percent(segment.from.reserve)} → ${percent(segment.to.reserve)}`
+          : "");
 
 function PathSection() {
   const { model, analysis, update } = useWorkbench(),
@@ -918,15 +934,23 @@ function PathSection() {
     [model, order],
   );
   // 两段各自的起止：按“组件级 → 系统级”累计，每段做完时的 MTBF、单次损失、备卡冗余和可用度
+  // 每一步属于哪一段：只改检查点公共开销的措施单列“公共开销”一段
+  const stageOf = useCallback(
+    (step: { id: string; category: MeasureCategory }): PathStage => {
+      const measure = model.measures.find((m) => m.id === step.id);
+      return measure ? pathStageOf(measure) : layerOf(step.category);
+    },
+    [model],
+  );
   const stages = useMemo(() => {
     const state = (ids: string[]) =>
       assess(model, applyMeasures(model, new Set(ids))).system;
     const base = state([]),
       done: string[] = [];
     let from = base;
-    const segments = measureLayers.map((layer) => {
+    const segments = pathStages.map((layer) => {
       const ids = path.steps
-        .filter((s) => layerOf(s.category) === layer)
+        .filter((s) => stageOf(s) === layer)
         .map((s) => s.id);
       done.push(...ids);
       const to = ids.length ? state([...done]) : from,
@@ -935,15 +959,15 @@ function PathSection() {
       return segment;
     });
     return { base, all: from, segments: segments.filter((s) => s.count) };
-  }, [model, path]);
+  }, [model, path, stageOf]);
   const target = model.scenario.target,
     reached = path.reachedAt,
     count = path.steps.length;
   if (!count) return null;
   const shown = path.steps.filter((s) => Math.abs(s.gain) >= NEGLIGIBLE_DROP),
     hidden = path.steps.filter((s) => !shown.includes(s)),
-    shownIn = (layer: MeasureLayer) =>
-      shown.filter((s) => layerOf(s.category) === layer).length,
+    shownIn = (layer: PathStage) =>
+      shown.filter((s) => stageOf(s) === layer).length,
     last = path.steps[count - 1],
     staged = order !== "gain",
     met = analysis.recommendation.kind === "met",
@@ -961,13 +985,26 @@ function PathSection() {
         measure.enabled = chosen.has(measure.id);
     });
   // 横轴不从 0 起：现状以下的那一大段对比较没有帮助，截掉后各步的增量才看得清
+  // 现状已在 95% 以上时（如 1 万卡），整条路径只有一两个百分点：刻度改为每 1%，不然各步的柱子挤成一条线
   const lowest = Math.min(path.base, ...path.steps.map((s) => s.availability)),
-    axisMin = Math.max(0, Math.floor((lowest - 0.05) * 10) / 10),
+    fine = lowest >= 0.95,
+    axisMin = fine
+      ? Math.floor((lowest - 0.005) * 100) / 100
+      : Math.max(0, Math.floor((lowest - 0.05) * 10) / 10),
     at = (value: number) =>
       (Math.max(0, value - axisMin) / (1 - axisMin)) * 100 + "%",
-    ticks = Array.from({ length: Math.round((1 - axisMin) * 10) + 1 }, (_, i) =>
-      Number((axisMin + i * 0.1).toFixed(1)),
-    ).filter((_, i, all) => all.length <= 6 || i % 2 === 0);
+    ticks = fine
+      ? Array.from({ length: Math.round((1 - axisMin) * 100) + 1 }, (_, i) =>
+          Number((axisMin + i * 0.01).toFixed(2)),
+        )
+      : Array.from({ length: Math.round((1 - axisMin) * 10) + 1 }, (_, i) =>
+          Number((axisMin + i * 0.1).toFixed(1)),
+        ).filter((_, i, all) => all.length <= 6 || i % 2 === 0),
+    // 目标不是整数百分比时（98.5%）保留一位小数，不四舍五入成 99%
+    targetLabel = percent(
+      target,
+      Math.abs(target * 100 - Math.round(target * 100)) < 1e-9 ? 0 : 1,
+    );
   const track = (bars: ReactNode, props: object = {}) => (
     <span
       className="rw-path-track"
@@ -985,7 +1022,10 @@ function PathSection() {
   return (
     <section className="rw-card" aria-label="组合收益路径">
       <div className="rw-card-head">
-        <h2>组合收益：两段各提升多少，每项措施占多少</h2>
+        <h2>
+          组合收益：{stages.segments.length === 3 ? "三" : "两"}
+          段各提升多少，每项措施占多少
+        </h2>
         <div className="rw-tabs" role="tablist" aria-label="排列顺序">
           {(
             [
@@ -1017,7 +1057,7 @@ function PathSection() {
           {stages.segments.map((segment, index) => (
             <Fragment key={segment.layer}>
               {index > 0 && "；"}
-              <b>{measureLayerNames[segment.layer]}</b> {shownIn(segment.layer)}{" "}
+              <b>{pathStageNames[segment.layer]}</b> {shownIn(segment.layer)}{" "}
               项，
               {stageChange(segment)}，可用度{" "}
               <b>
@@ -1031,9 +1071,12 @@ function PathSection() {
       )}
       {staged ? (
         <p className="rw-lead">
-          每一段内各项措施不分先后：这一段的提升在段内各项之间平等分摊（对所有先后顺序取平均），各项相加等于这一段的提升；系统级在组件级全部做完的基础上算。占比最大的{" "}
-          {top.length} 项（{top.map((s) => s.name).join("、")}）合计{" "}
-          <b>{points(topGain)}</b>，占全部提升的{" "}
+          每一段内各项措施不分先后：这一段的提升在段内各项之间平等分摊（对所有先后顺序取平均），各项相加等于这一段的提升；
+          {stages.segments.length === 3
+            ? "后一段在前面各段全部做完的基础上算"
+            : "系统级在组件级全部做完的基础上算"}
+          。占比最大的 {top.length} 项（{top.map((s) => s.name).join("、")}
+          ）合计 <b>{points(topGain)}</b>，占全部提升的{" "}
           {percent(topGain / Math.max(total, 1e-9), 0)}。全部做完到{" "}
           <b>{percent(last.availability)}</b>
           {met ? (
@@ -1088,7 +1131,8 @@ function PathSection() {
                   left: at(tick),
                   // 紧挨目标线左边的刻度让位给“目标”标签
                   visibility:
-                    tick < target && target - tick < 0.12 * (1 - axisMin)
+                    tick < target &&
+                    target - tick < (fine ? 0.2 : 0.12) * (1 - axisMin)
                       ? "hidden"
                       : undefined,
                 }}
@@ -1097,7 +1141,7 @@ function PathSection() {
               </i>
             ))}
             <i className="is-target" style={{ left: at(target) }}>
-              目标 {percent(target, 0)}
+              目标 {targetLabel}
             </i>
           </span>
           <span role="columnheader" className="is-num">
@@ -1137,11 +1181,10 @@ function PathSection() {
             after = reached !== null && index >= reached,
             measure = measureOf(step.id);
           // 分段时，在每一段的第一项前面加一行小计
-          const layer = layerOf(step.category),
+          const layer = stageOf(step),
             opens =
               staged &&
-              (position === 0 ||
-                layerOf(shown[position - 1].category) !== layer),
+              (position === 0 || stageOf(shown[position - 1]) !== layer),
             segmentIndex = stages.segments.findIndex((s) => s.layer === layer),
             segment = stages.segments[segmentIndex];
           return (
@@ -1150,7 +1193,7 @@ function PathSection() {
                 <div className="rw-path-row is-stage" role="row">
                   <span role="cell">
                     <b>
-                      第{"一二"[segmentIndex]}段 · {measureLayerNames[layer]}（
+                      第{"一二三"[segmentIndex]}段 · {pathStageNames[layer]}（
                       {stageLever(segment)}）
                     </b>
                     　{stageChange(segment)}，可用度{" "}
@@ -1175,7 +1218,9 @@ function PathSection() {
                   <small>
                     {layer === "component"
                       ? "组件级"
-                      : "系统级 · " + measureCategoryNames[step.category]}
+                      : layer === "overhead"
+                        ? "公共开销 · " + measureCategoryNames[step.category]
+                        : "系统级 · " + measureCategoryNames[step.category]}
                     {measure && " · " + scopeText(model, measure)}
                   </small>
                 </span>
@@ -2080,6 +2125,8 @@ function FocusSection() {
     total = result.availability - baseline.system.availability,
     layerCount = (layer: MeasureLayer) =>
       rows.filter((m) => layerOf(m.category) === layer).length,
+    // 只改检查点公共开销的措施：算在系统级里，但它不改单次损失，单独点出来
+    overheadOnly = rows.filter((m) => pathStageOf(m) === "overhead"),
     must = rows.filter((m) => result.need.get(m.id)!.must),
     spare = rows.length - must.length,
     reasonCount = (reason: Necessity["reason"]) =>
@@ -2113,7 +2160,10 @@ function FocusSection() {
           {points(result.component.availability - baseline.system.availability)}
         </b>
         ；再做{measureLayerNames.system} {layerCount("system")}{" "}
-        项：单次等效损失改进到 {duration(result.all.mttrHours)}，可用度{" "}
+        项：单次等效损失改进到 {duration(result.all.mttrHours)}
+        {overheadOnly.length > 0 &&
+          `，其中${overheadOnly.map((m) => `“${m.name}”`).join("、")}把检查点公共开销从 ${percent(checkpointOverhead(result.component))} 降到 ${percent(checkpointOverhead(result.all))}`}
+        ，可用度{" "}
         <b>{points(result.availability - result.component.availability)}</b>。
         {must.length > 0 &&
           (met

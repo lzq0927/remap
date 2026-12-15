@@ -2,7 +2,8 @@ import {
   higherIsBetter,
   isScenarioParam,
   layerOf,
-  measureLayers,
+  pathStageOf,
+  pathStages,
   readParam,
   type CoreModel,
   type EvidenceState,
@@ -630,6 +631,7 @@ export function priorityPath(
    * layer：先把组件级措施（升 MTBF）排完，再排系统级措施（降 MTTR、减少备卡冗余），各自内部仍按提升大小。
    * equal：同样分两段，但段内不分先后——这一段的提升按 Shapley 值分摊给段内各项（对所有先后顺序取平均），
    *   系统级那一段在组件级全部做完的基础上分摊；各项相加等于这一段的提升，列出的顺序按分摊值从大到小。
+   *   只改检查点公共开销的措施（见 pathStageOf）另成第三段，在前两段全部做完的基础上算。
    */
   order: PathOrder = "gain",
   /**
@@ -650,8 +652,8 @@ export function priorityPath(
   if (order === "equal") {
     const done: string[] = [];
     let level = base;
-    for (const layer of measureLayers) {
-      const group = pool.filter((m) => layerOf(m.category) === layer),
+    for (const stage of pathStages) {
+      const group = pool.filter((m) => pathStageOf(m) === stage),
         ids = group.map((m) => m.id),
         share = shapley(model, ids, done).values;
       for (const measure of [...group].sort(

@@ -4,6 +4,7 @@ import {
   expectedSimulationEvents,
   modelHash,
   targetAtScale,
+  tenThousandCardScenario,
   upgradeCoreModel,
   verificationLimits,
   verify,
@@ -36,13 +37,31 @@ type Saved = { tasks: Task[]; cores: Record<string, CoreState> };
 // 默认场景有变化时换一个键：浏览器里存着的旧示例任务不会盖住新的默认值
 const storageKey = "remap.static.v12";
 export const demoTaskId = "demo";
+/** 1 万卡示例任务：与 50 万卡示例任务并列，各存各的，互不覆盖。 */
+export const tenThousandTaskId = "demo-10k";
+const tenThousandTask = (now: string): Task => ({
+  id: tenThousandTaskId,
+  name: "1 万卡训练集群可用度设计（示例）",
+  status: "active",
+  archived: false,
+  createdAt: now,
+  updatedAt: now,
+});
+/** 示例任务各自的默认场景：没保存过、或“恢复默认场景”时用。 */
+const defaultModelOf = (id: string) =>
+  id === tenThousandTaskId ? tenThousandCardScenario() : defaultCoreModel();
 
 function read(): Saved {
   try {
     const text = localStorage.getItem(storageKey);
     if (text) {
       const saved = JSON.parse(text) as Saved;
-      if (Array.isArray(saved.tasks) && saved.cores) return saved;
+      if (Array.isArray(saved.tasks) && saved.cores) {
+        // 之前保存的任务原样保留；只在还没有 1 万卡示例任务时补上
+        if (!saved.tasks.some((t) => t.id === tenThousandTaskId))
+          saved.tasks.push(tenThousandTask(new Date().toISOString()));
+        return saved;
+      }
     }
   } catch {
     // 存储不可用或内容损坏：从默认场景开始
@@ -58,6 +77,7 @@ function read(): Saved {
         createdAt: now,
         updatedAt: now,
       },
+      tenThousandTask(now),
     ],
     cores: {},
   };
@@ -102,7 +122,7 @@ function coreOf(id: string): CoreState {
     if (parsed.success) return { ...saved, model: parsed.data };
   }
   return {
-    model: defaultCoreModel(),
+    model: defaultModelOf(id),
     revision: 0,
     savedAt: null,
     verification: null,
@@ -202,7 +222,7 @@ export async function staticApi(
     };
   }
   if (sub === "reset") {
-    const model = defaultCoreModel(),
+    const model = defaultModelOf(id),
       next = {
         ...core,
         model,
