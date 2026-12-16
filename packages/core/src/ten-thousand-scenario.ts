@@ -21,9 +21,9 @@ export const tenThousandInputs = {
   opticalModuleNextFit: 50,
   /** 假设：现状光模块故障里已被现有措施吸收、不影响作业的比例。 */
   opticalAbsorbed: 0.75,
-  /** 检查点公共开销：现状与优化后，按达到目标反推。 */
-  overhead: 0.017,
-  overheadNext: 0.013,
+  /** 检查点：每 10 分钟保存一次，每次阻塞 4 秒（用户给定），公共开销 4 ÷ 604 ≈ 0.66%，方案里不改。 */
+  checkpointIntervalSeconds: 600,
+  checkpointBlockSeconds: 4,
   /** 光模块与光链路单独指定的目标。 */
   opticalTarget: 0.9999,
   /** 网络侧合计目标：50 万卡 98%，按规模折算到万卡。 */
@@ -43,7 +43,9 @@ const pct = (value: number, digits = 1) => (value * 100).toFixed(digits) + "%";
  * - 光模块按用户给的器件数据定：换 Hi-One 后万卡 MTBF 1200 小时，现状是它的 40 倍（30 小时）；
  *   现状故障里 75% 按已被现有措施吸收计（假设），单列一个不影响作业的故障模式。
  * - 其余故障率在 50 万卡基线上统一乘一个系数，使万卡系统 MTBF 正好是给定的 30 小时。
- * - 检查点保存间隔保持 10 分钟；公共开销单独一项措施，1.7% → 1.3%（反推）。
+ * - 检查点每 10 分钟保存一次、每次 4 秒，公共开销 0.66% 固定不变；CKPT 回滚优化只加快恢复。
+ * - 故障快恢拆成两项：只管光模块光链路失效的“光模块故障快恢”，和管其余故障的“系统级快恢”，
+ *   这样光模块这条线上“换 Hi-One（降故障率）”和“快恢（降单次损失）”两条路径的收益可以加起来看。
  */
 export function tenThousandCardScenario(): CoreModel {
   const I = tenThousandInputs,
@@ -54,7 +56,10 @@ export function tenThousandCardScenario(): CoreModel {
   model.scenario.targetCurve = I.targetCurve.map((p) => ({ ...p }));
   model.scenario.target = I.targetCurve[0].target;
   model.scenario.reserve = 0;
-  model.scenario.overhead = I.overhead;
+  const overhead =
+    I.checkpointBlockSeconds /
+    (I.checkpointIntervalSeconds + I.checkpointBlockSeconds);
+  model.scenario.overhead = overhead;
   for (const mode of model.modes) if (mode.kind !== "slow") mode.impact = 1;
 
   // ---------- 光模块 ----------
@@ -129,25 +134,30 @@ export function tenThousandCardScenario(): CoreModel {
     "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组（含 AICore），失效率消减 10%；在线压测只能做到 10%，推荐和甜点路线不再往上加码。HBM 不计在内。压测占用的时间未计入。";
   measure("sdc-detection").rationale =
     "针对静默类故障，两部分能力算一项。在线检测：检出率从 90% 提到 95%，检测时间保持 10 秒，漏检分支减半；检出率做到 95% 为止。漏检后的定期校验（定期一致性校验与金标复算）：漏检的静默故障从 48 小时后才被发现缩到 12 小时，12 小时为设计假设。两部分合起来漏检分支降到原来的八分之一。";
-  measure("elastic-recover").name = "故障快恢";
-  // 检查点：保存间隔保持 10 分钟，回滚优化只加快恢复；保存开销单独一项
+  // 故障快恢拆成两项：光模块光链路失效单列，其余归“系统级快恢”
+  const recover = measure("elastic-recover"),
+    opticalHard = opticalModes
+      .filter((m) => m.kind !== "slow")
+      .map((m) => m.id),
+    opticalRecover: Measure = {
+      ...structuredClone(recover),
+      id: "optical-recover",
+      name: "光模块故障快恢",
+      modeIds: opticalHard,
+      rationale:
+        "故障快恢里针对光模块光链路失效的部分：隔离故障链路、重建通信域，成功率 0.99，耗时 60 秒；成功即恢复，不回滚、不重算，失败的 1% 才走 CKPT 回滚。单列出来，是为了和“Hi-One 下一代光模块”合起来看光模块这条线的总收益。",
+    };
+  recover.name = "系统级快恢";
+  recover.modeIds = recover.modeIds.filter((id) => !opticalHard.includes(id));
+  recover.rationale =
+    "故障快恢里光模块以外的部分：隔离并替换故障资源、重建通信域，成功率 0.99，耗时 60 秒；成功即恢复，不回滚、不重算，失败的 1% 才走 CKPT 回滚。光模块光链路失效的快恢另列“光模块故障快恢”。";
+  model.measures.splice(model.measures.indexOf(recover), 0, opticalRecover);
+  // 检查点：保存间隔和每次保存的阻塞都不变，回滚优化只加快恢复
   const rollback = measure("fast-checkpoint");
   rollback.effects = rollback.effects.filter(
     (e) => e.param === "restart.hours",
   );
-  rollback.rationale =
-    "CKPT 回滚的恢复时间从 10 分钟缩到 5 分钟。保存间隔保持 10 分钟（平均回滚重算 5 分钟不变），CKPT 回滚成功率 0.99 不变。保存带来的公共开销另列“检查点保存开销优化”一项。";
-  const saving: Measure = {
-    ...structuredClone(rollback),
-    id: "ckpt-overhead",
-    name: "检查点保存开销优化",
-    modeIds: [],
-    effects: [{ param: "overhead", op: "set", value: I.overheadNext }],
-    evidence: "assumed",
-    rationale: `检查点保存带来的公共开销从 ${pct(I.overhead)} 降到 ${pct(I.overheadNext)}。这部分与故障多少无关，直接乘在可用度上。两个数都是按达到 ${pct(I.targetCurve[0].target)} 目标反推的，没有实测来源，待核实。`,
-    source: "万卡场景反推（2026-12-15）",
-  };
-  model.measures.splice(model.measures.indexOf(rollback) + 1, 0, saving);
+  rollback.rationale = `CKPT 回滚的恢复时间从 10 分钟缩到 5 分钟。保存间隔保持 ${I.checkpointIntervalSeconds / 60} 分钟（平均回滚重算 5 分钟不变），每次保存仍阻塞 ${I.checkpointBlockSeconds} 秒（公共开销 ${pct(overhead, 2)} 不变），CKPT 回滚成功率 0.99 不变。`;
 
   // ---------- 固定目标：光模块单独指定，网络侧其余两项分剩下的预算 ----------
   const networkLoad =
@@ -165,6 +175,6 @@ export function tenThousandCardScenario(): CoreModel {
     module.note += `。万卡场景：网络侧合计目标 ${pct(1 / (1 + networkLoad), 2)}（50 万卡 ${pct(I.networkTarget, 0)} 按规模折算），扣掉光模块的 ${pct(I.opticalTarget, 2)} 后，与网络侧另一项按改进后的损失比例分`;
   }
 
-  model.source = `1 万卡场景：以默认 50 万卡模型的故障库、恢复链和措施库为底重新标定。用户给定：目标 ${pct(I.targetCurve[0].target)}，现状 MTBF ${I.mtbfHours} 小时，光模块换 Hi-One 后 MTBF ${I.opticalNextMtbfHours} 小时（现状为其 1/${fixed(ratio)}）。不设备卡和容错组网，单作业占满集群（影响系数 1）。假设或反推、待核实：光模块现状故障 ${pct(I.opticalAbsorbed, 0)} 已被现有措施吸收；其余故障率取 50 万卡基线的 ${pct(factor, 0)}；检查点公共开销 ${pct(I.overhead)} → ${pct(I.overheadNext)}。`;
+  model.source = `1 万卡场景：以默认 50 万卡模型的故障库、恢复链和措施库为底重新标定。用户给定：目标 ${pct(I.targetCurve[0].target)}，现状 MTBF ${I.mtbfHours} 小时，光模块换 Hi-One 后 MTBF ${I.opticalNextMtbfHours} 小时（现状为其 1/${fixed(ratio)}）。不设备卡和容错组网，单作业占满集群（影响系数 1）。假设或反推、待核实：光模块现状故障 ${pct(I.opticalAbsorbed, 0)} 已被现有措施吸收；其余故障率取 50 万卡基线的 ${pct(factor, 0)}。检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次 ${I.checkpointBlockSeconds} 秒，公共开销 ${pct(overhead, 2)}，方案里不改（用户给定）。`;
   return parseCoreModel(model);
 }

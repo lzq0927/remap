@@ -9,6 +9,7 @@ import {
   necessity,
   pathStageOf,
   priorityPath,
+  shapley,
   tenThousandCardScenario,
   tenThousandInputs,
   verify,
@@ -53,12 +54,12 @@ describe("1 万卡场景", () => {
     ).toBe(true);
   });
 
-  it("现状系统 MTBF 正好是给定的 30 小时，可用度 97.13%", () => {
+  it("现状系统 MTBF 正好是给定的 30 小时，检查点开销 4 ÷ 604，可用度 98.15%", () => {
     const s = a.baseline.system;
     expect(s.mtbfHours).toBeCloseTo(tenThousandInputs.mtbfHours, 9);
-    expect(s.availability).toBeCloseTo(0.9713, 4);
+    expect(s.overhead).toBeCloseTo(4 / 604, 12);
+    expect(s.availability).toBeCloseTo(0.9815, 4);
     expect(s.mttrHours * 60).toBeCloseTo(21.8, 1);
-    expect(s.overhead).toBeCloseTo(0.017, 12);
   });
 
   it("光模块 MTBF 从 30 小时到 1200 小时，已吸收的那部分不产生损失", () => {
@@ -75,65 +76,115 @@ describe("1 万卡场景", () => {
     expect(absorbed.lossHours).toBe(0);
   });
 
-  it("方案做完到 98.60%：MTBF 约 53 小时、MTTR 约 3 分钟、开销 1.3%", () => {
+  it("方案做完到 99.24%：MTBF 约 53 小时、MTTR 约 3 分钟，检查点开销不变", () => {
     const s = a.design.system;
-    expect(s.availability).toBeCloseTo(0.986, 3);
+    expect(s.availability).toBeCloseTo(0.9924, 4);
     expect(s.availability).toBeGreaterThan(model.scenario.target);
-    expect(s.availability).toBeLessThan(0.99);
     expect(s.mtbfHours).toBeCloseTo(52.7, 1);
     expect(s.mttrHours * 60).toBeCloseTo(3.06, 2);
-    expect(s.overhead).toBeCloseTo(0.013, 12);
+    expect(s.overhead).toBeCloseTo(4 / 604, 12);
     expect(a.recommendation.kind).toBe("met");
+    // 方案里没有只改公共开销的措施，组合收益是组件级、系统级两段
+    expect(model.measures.some((m) => pathStageOf(m) === "overhead")).toBe(
+      false,
+    );
   });
 
-  it("组合收益分三段：组件级、系统级、公共开销，各段相加等于总提升", () => {
+  it("故障快恢拆成光模块和系统级两项，作用范围不重叠、合起来与原来相同", () => {
+    const optical = model.measures.find((m) => m.id === "optical-recover")!,
+      rest = model.measures.find((m) => m.id === "elastic-recover")!,
+      original = defaultCoreModel().measures.find(
+        (m) => m.id === "elastic-recover",
+      )!;
+    expect(optical.name).toBe("光模块故障快恢");
+    expect(rest.name).toBe("系统级快恢");
+    expect(optical.modeIds).toEqual(["optical-fault"]);
+    expect(rest.modeIds).not.toContain("optical-fault");
+    expect([...optical.modeIds, ...rest.modeIds].sort()).toEqual(
+      [...original.modeIds].sort(),
+    );
+    expect(optical.effects).toEqual(original.effects);
+    expect(rest.effects).toEqual(original.effects);
+  });
+
+  it("全部措施一起公平分摊：各项相加等于总提升，光模块两条路径合计约 0.13 个百分点", () => {
     const ids = enabled(model),
-      path = priorityPath(model, 60, new Set(ids), "equal", true),
-      stage = (id: string) =>
-        pathStageOf(model.measures.find((m) => m.id === id)!),
-      gain = (name: string) =>
-        path.steps
-          .filter((s) => stage(s.id) === name)
-          .reduce((sum, s) => sum + s.gain, 0);
-    expect(path.steps.map((s) => s.id)).toHaveLength(ids.length);
-    // 先组件级，再系统级，最后公共开销
-    const order = path.steps.map((s) => stage(s.id));
+      share = shapley(model, ids),
+      of = (id: string) => share.values.get(id)! * 100,
+      layer = (name: string) =>
+        ids
+          .filter(
+            (id) =>
+              layerOf(model.measures.find((m) => m.id === id)!.category) ===
+              name,
+          )
+          .reduce((sum, id) => sum + of(id), 0);
+    expect(share.exact).toBe(true);
+    expect(layer("component") + layer("system")).toBeCloseTo(
+      (a.design.system.availability - a.baseline.system.availability) * 100,
+      9,
+    );
+    expect(layer("component")).toBeCloseTo(0.316, 3);
+    expect(layer("system")).toBeCloseTo(0.775, 3);
+    // 光模块：换 Hi-One（降故障率）+ 光模块故障快恢（降单次损失）
+    expect(of("optical-reliability")).toBeCloseTo(0.082, 3);
+    expect(of("optical-recover")).toBeCloseTo(0.045, 3);
+    // 两条路径合计不超过光模块现状的全部损失
+    const loss = a.baseline.modules.find((m) => m.id === "optical")!;
+    expect(of("optical-reliability") + of("optical-recover")).toBeLessThan(
+      (loss.lossHoursPerWeek / 168) * 100,
+    );
+    expect(of("elastic-recover")).toBeGreaterThan(of("sdc-detection"));
+  });
+
+  it("只改公共开销的措施会单列第三段（方案外另加一项时）", () => {
+    const extra = structuredClone(model);
+    extra.measures.push({
+      ...structuredClone(
+        extra.measures.find((m) => m.id === "fast-checkpoint")!,
+      ),
+      id: "save-faster",
+      name: "保存加速",
+      modeIds: [],
+      effects: [{ param: "overhead", op: "set", value: 0.001 }],
+    });
+    const ids = enabled(extra),
+      path = priorityPath(extra, 60, new Set(ids), "equal", true),
+      order = path.steps.map((s) =>
+        pathStageOf(extra.measures.find((m) => m.id === s.id)!),
+      );
     expect(order).toEqual([
       ...order.filter((s) => s === "component"),
       ...order.filter((s) => s === "system"),
-      ...order.filter((s) => s === "overhead"),
+      "overhead",
     ]);
-    expect(path.steps.filter((s) => stage(s.id) === "overhead")).toEqual([
-      expect.objectContaining({ id: "ckpt-overhead" }),
-    ]);
-    expect(gain("component") * 100).toBeCloseTo(0.56, 2);
-    expect(gain("system") * 100).toBeCloseTo(0.52, 2);
-    expect(gain("overhead") * 100).toBeCloseTo(0.4, 2);
-    expect(gain("component") + gain("system") + gain("overhead")).toBeCloseTo(
-      a.design.system.availability - a.baseline.system.availability,
+    expect(path.steps.at(-1)!.id).toBe("save-faster");
+    expect(path.steps.at(-1)!.availability).toBeCloseTo(
+      assess(extra).system.availability,
       12,
     );
   });
 
-  it("缺一不可的是静默故障在线检测、故障快恢、检查点保存开销优化", () => {
-    const must = necessity(model, enabled(model))
-      .filter((n) => n.must)
-      .map((n) => n.id);
-    expect(must.sort()).toEqual(
-      ["ckpt-overhead", "elastic-recover", "sdc-detection"].sort(),
-    );
-    expect(model.measures.find((m) => m.id === "elastic-recover")!.name).toBe(
-      "故障快恢",
-    );
+  it("去掉任何一项仍高于目标；影响最大的是系统级快恢和静默故障在线检测", () => {
+    const need = necessity(model, enabled(model));
+    expect(need.every((n) => n.without > model.scenario.target)).toBe(true);
+    expect(
+      [...need]
+        .sort((x, y) => y.drop - x.drop)
+        .slice(0, 2)
+        .map((n) => n.id),
+    ).toEqual(["elastic-recover", "sdc-detection"]);
   });
 
-  it("只做组件级到不了目标；分配里网络侧三项按指定目标固定", () => {
-    const only = structuredClone(model);
-    for (const m of only.measures)
-      if (layerOf(m.category) !== "component") m.enabled = false;
-    expect(assess(only).system.availability).toBeLessThan(
-      model.scenario.target,
-    );
+  it("只做组件级 98.71%、只做系统级 99.14%，各自都过目标；网络侧三项按指定目标固定", () => {
+    const only = (keep: boolean) => {
+      const part = structuredClone(model);
+      for (const m of part.measures)
+        if ((layerOf(m.category) === "component") !== keep) m.enabled = false;
+      return assess(part).system.availability;
+    };
+    expect(only(true)).toBeCloseTo(0.9871, 4);
+    expect(only(false)).toBeCloseTo(0.9914, 4);
     const pinned = new Map(
       a.allocation.modules
         .filter((m) => m.pinned)
