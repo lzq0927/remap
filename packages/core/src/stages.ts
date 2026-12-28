@@ -1,4 +1,5 @@
 import {
+  levelNamesOf,
   recoveryLevelNames,
   recoveryLevels,
   type CoreModel,
@@ -220,7 +221,7 @@ export function systemStageValues(
     return [
       {
         level,
-        name: recoveryLevelNames[level],
+        name: levelNamesOf(model)[level],
         reach:
           totalRate > 0
             ? users.reduce(

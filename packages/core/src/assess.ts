@@ -12,6 +12,7 @@ import {
   type Ladder,
   type LadderLevel,
   type LevelField,
+  type Measure,
   type MeasureEffect,
   type MeasureParam,
   type RecoveryLevel,
@@ -85,13 +86,23 @@ export const unitCount = (module: CoreModule | undefined, cards: number) =>
       ? module.unitsPerCard
       : module.unitsPerCard * cards;
 
+/** 措施依赖的组网能力是否具备；没有依赖的措施总是可用。 */
+export const measureAvailable = (
+  model: Pick<CoreModel, "topology">,
+  measure: Pick<Measure, "requires">,
+) =>
+  measure.requires !== "link-protection" ||
+  model.topology?.linkProtection === true;
+
 /** 预先整理“哪些措施改哪个故障模式的哪个参数”，供反复求值时使用。 */
 function indexChanges(model: CoreModel) {
   const position = new Map(model.modes.map((mode, i) => [mode.id, i]));
   const perMode: Change[][][] = model.modes.map(() => modeParams.map(() => [])),
     overhead: Change[] = [],
     reserve: Change[] = [];
-  for (const measure of model.measures)
+  for (const measure of model.measures) {
+    // 依赖组网能力的措施：组网不具备时不生效
+    if (!measureAvailable(model, measure)) continue;
     for (const effect of measure.effects) {
       const change: Change = {
         id: measure.id,
@@ -111,6 +122,7 @@ function indexChanges(model: CoreModel) {
         }
       }
     }
+  }
   return { perMode, overhead, reserve };
 }
 
@@ -574,6 +586,22 @@ export function eventPaths(mode: ChainParameters): RecoveryPath[] {
   );
 }
 
+/** 一次事件在“无感恢复”这一级恢复的概率：任务不中断。 */
+export function transparentShare(mode: ChainParameters) {
+  const first = walkRoute(mode)[0];
+  return first && first.entry.level === "replay" && first.entry.successTo < 0
+    ? first.ok
+    : 0;
+}
+
+/** 无感恢复的那部分事件的期望损失（小时，已按概率加权）：检测等待加降速期间的性能损失。 */
+export function transparentLoss(mode: ChainParameters) {
+  let loss = 0;
+  for (const path of eventPaths(mode))
+    if (path.level === "replay") loss += path.probability * path.lossHours;
+  return loss;
+}
+
 export interface ModeResult {
   id: string;
   moduleId: string;
@@ -587,6 +615,11 @@ export interface ModeResult {
   fitPerCard: number;
   /** 全系统事件率，次 / 运行小时。 */
   rate: number;
+  /**
+   * 其中打断任务的事件率。默认口径：中断类和静默故障全部算，亚健康不算；
+   * 组网口径：扣掉能无感恢复的部分（换路重传、降 lane、亚健康降载）。
+   */
+  interruptRate: number;
   mtbfHours: number;
   /** 单次事件等效损失（等效 MTTR），小时。 */
   mttrHours: number;
@@ -625,8 +658,13 @@ export interface Assessment {
     fitPerCard: number;
     rate: number;
     mtbfHours: number;
-    /** 单次等效损失：全部故障损失（含亚健康降速折算的损失）摊到每次中断上，ρ = MTTR / MTBF。 */
+    /**
+     * 单次等效损失。默认口径：全部故障损失（含亚健康降速折算的损失）摊到每次中断上，ρ = MTTR / MTBF。
+     * 组网口径：只算打断任务的那些事件，无感恢复的性能损失另见 quietLoad，ρ = MTTR / MTBF + quietLoad。
+     */
     mttrHours: number;
+    /** 组网口径下，不打断任务的事件（无感恢复、亚健康降载）带来的损失负荷；默认口径为 0。 */
+    quietLoad: number;
     events: number;
     ratePerWeek: number;
     eventsPerWeek: number;
@@ -650,6 +688,7 @@ export interface Assessment {
       | "load"
       | "events"
       | "lossHours"
+      | "interruptRate"
       | "ratePerWeek"
       | "eventsPerWeek"
       | "lossHoursPerWeek"
@@ -669,7 +708,8 @@ export function assess(
   parameters: ResolvedParameters = applyMeasures(model),
 ): Assessment {
   const { cards, hours } = model.scenario,
-    overhead = parameters.overhead;
+    overhead = parameters.overhead,
+    graded = !!model.topology;
   const modulesById = new Map(model.modules.map((m) => [m.id, m])),
     week = 168 / hours;
   const raw = parameters.modes.map((mode) => {
@@ -677,14 +717,30 @@ export function assess(
         (mode.fit * unitCount(modulesById.get(mode.moduleId), cards)) / 1e9,
       // 固定数量的部件也折算成“每卡等效 FIT”，便于和其它模块放在一起比较。
       fitPerCard = (rate * 1e9) / cards,
-      mttrHours = lossPerEvent(mode);
-    return { mode, fitPerCard, rate, mttrHours, load: rate * mttrHours };
+      mttrHours = lossPerEvent(mode),
+      // 打断任务的比例。默认口径按故障类型分；组网口径看恢复链：在“无感恢复”这一级恢复的不算中断。
+      interrupts = graded
+        ? 1 - transparentShare(mode)
+        : mode.kind === "slow"
+          ? 0
+          : 1;
+    return {
+      mode,
+      fitPerCard,
+      rate,
+      interruptRate: rate * interrupts,
+      interrupts,
+      mttrHours,
+      load: rate * mttrHours,
+      // 组网口径：无感恢复的事件不打断任务，它们的损失是性能损失，单列出来
+      quietLoad: graded ? rate * transparentLoss(mode) : 0,
+    };
   });
-  // 系统的故障频次、MTBF 只数会打断任务的故障（硬故障与静默故障）；亚健康不中断任务，次数另计。
-  const interrupting = raw.filter((r) => r.mode.kind !== "slow");
+  // 系统的故障频次、MTBF 只数会打断任务的故障；不中断任务的（亚健康、无感恢复）次数另计。
   const load = raw.reduce((sum, r) => sum + r.load, 0),
-    rate = interrupting.reduce((sum, r) => sum + r.rate, 0),
+    rate = raw.reduce((sum, r) => sum + r.interruptRate, 0),
     slowRate = raw.reduce((sum, r) => sum + r.rate, 0) - rate,
+    quietLoad = raw.reduce((sum, r) => sum + r.quietLoad, 0),
     uptime = hours / (1 + load);
   const modes: ModeResult[] = raw.map((r) => ({
     id: r.mode.id,
@@ -694,6 +750,7 @@ export function assess(
     fit: r.mode.fit,
     fitPerCard: r.fitPerCard,
     rate: r.rate,
+    interruptRate: r.interruptRate,
     mtbfHours: r.rate > 0 ? 1 / r.rate : Infinity,
     mttrHours: r.mttrHours,
     load: r.load,
@@ -711,6 +768,7 @@ export function assess(
     return {
       fitPerCard: parts.reduce((sum, p) => sum + p.fitPerCard, 0),
       rate: partRate,
+      interruptRate: parts.reduce((sum, p) => sum + p.interruptRate, 0),
       mtbfHours: partRate > 0 ? 1 / partRate : Infinity,
       mttrHours: partRate > 0 ? partLoad / partRate : 0,
       load: partLoad,
@@ -754,10 +812,11 @@ export function assess(
       overheadLossHours: overhead * uptime,
       failureLossHours: load * uptime,
       lossHours: hours * (1 - availability),
-      fitPerCard: interrupting.reduce((sum, r) => sum + r.fitPerCard, 0),
+      fitPerCard: raw.reduce((sum, r) => sum + r.fitPerCard * r.interrupts, 0),
       rate,
       mtbfHours: rate > 0 ? 1 / rate : Infinity,
-      mttrHours: rate > 0 ? load / rate : 0,
+      mttrHours: rate > 0 ? (load - quietLoad) / rate : 0,
+      quietLoad,
       events: rate * uptime,
       ratePerWeek: rate * 168,
       eventsPerWeek: rate * uptime * week,
@@ -783,7 +842,11 @@ export interface StageShare {
  * 系统故障损失花在了哪个环节：检测、漏检后发现、恢复链各级的尝试时间、回滚重算。
  * 按损失负荷从大到小排列；用来判断剩余损失该从哪一级的参数下手。
  */
-export function loadByStage(result: Assessment): StageShare[] {
+export function loadByStage(
+  result: Assessment,
+  /** 恢复各级的叫法；组网口径传 levelNamesOf(model)。 */
+  levelNames: Record<RecoveryLevel, string> = recoveryLevelNames,
+): StageShare[] {
   const totals = new Map<StageShare["id"], number>();
   const add = (id: StageShare["id"], value: number) =>
     totals.set(id, (totals.get(id) ?? 0) + value);
@@ -799,7 +862,7 @@ export function loadByStage(result: Assessment): StageShare[] {
       detect: "检测",
       late: "漏检后发现",
       rework: "回滚重算",
-      ...recoveryLevelNames,
+      ...levelNames,
     };
   return [...totals]
     .map(([id, value]) => ({
@@ -810,4 +873,88 @@ export function loadByStage(result: Assessment): StageShare[] {
     }))
     .filter((stage) => stage.load > 0)
     .sort((a, b) => b.load - a.load);
+}
+
+/** 恢复方式统计里的一行：一类恢复方式处理了多少事件、带来多少损失。 */
+export interface RecoveryShare {
+  level: RecoveryLevel;
+  /** 在这一级恢复的事件率，次 / 运行小时。 */
+  rate: number;
+  /** 占全部故障事件的比例。 */
+  share: number;
+  /** 这些事件带来的损失负荷（含检测等待和之前各级白费的时间）。 */
+  load: number;
+  /** 占全部故障损失的比例。 */
+  lossShare: number;
+  /** 这些事件的单次等效损失，小时。 */
+  mttrHours: number;
+}
+export interface RecoveryMix {
+  /** 全部故障事件率（含不打断任务的），次 / 运行小时。 */
+  rate: number;
+  load: number;
+  levels: RecoveryShare[];
+  /** 每个故障模式的事件最终在哪一级恢复。 */
+  modes: Array<{
+    id: string;
+    moduleId: string;
+    name: string;
+    rate: number;
+    shares: Record<RecoveryLevel, number>;
+  }>;
+}
+/**
+ * 恢复方式统计：每次故障最终在恢复链的哪一级恢复，各级处理的事件占比和损失占比。
+ * 一次事件的全部损失（检测等待、之前各级白费的时间、回滚重算）都记在最终恢复的那一级上，
+ * 所以各级损失之和等于系统的故障损失。
+ */
+export function recoveryMix(
+  model: CoreModel,
+  parameters: ResolvedParameters = applyMeasures(model),
+): RecoveryMix {
+  const modules = new Map(model.modules.map((m) => [m.id, m])),
+    zero = () =>
+      Object.fromEntries(recoveryLevels.map((level) => [level, 0])) as Record<
+        RecoveryLevel,
+        number
+      >,
+    rates = zero(),
+    loads = zero();
+  let rate = 0,
+    load = 0;
+  const modes = parameters.modes.map((mode) => {
+    const modeRate =
+        (mode.fit *
+          unitCount(modules.get(mode.moduleId), model.scenario.cards)) /
+        1e9,
+      shares = zero();
+    for (const path of eventPaths(mode)) {
+      if (!path.level) continue;
+      shares[path.level] += path.probability;
+      rates[path.level] += modeRate * path.probability;
+      loads[path.level] += modeRate * path.probability * path.lossHours;
+    }
+    rate += modeRate;
+    load += modeRate * lossPerEvent(mode);
+    return {
+      id: mode.id,
+      moduleId: mode.moduleId,
+      name: mode.name,
+      rate: modeRate,
+      shares,
+    };
+  });
+  return {
+    rate,
+    load,
+    levels: recoveryLevels.map((level) => ({
+      level,
+      rate: rates[level],
+      share: rate > 0 ? rates[level] / rate : 0,
+      load: loads[level],
+      lossShare: load > 0 ? loads[level] / load : 0,
+      mttrHours: rates[level] > 0 ? loads[level] / rates[level] : 0,
+    })),
+    modes,
+  };
 }

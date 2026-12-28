@@ -15,6 +15,8 @@ export * from "./verify";
 export * from "./requirements";
 export * from "./reference-scenario";
 export * from "./ten-thousand-scenario";
+export * from "./topology";
+export * from "./topology-scenario";
 export * from "./scales";
 export * from "./measure-audit";
 

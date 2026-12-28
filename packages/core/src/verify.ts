@@ -114,6 +114,7 @@ export function simulate(
   seed: number,
 ): SimulationSummary {
   const { cards, hours, target } = model.scenario,
+    graded = !!model.topology,
     random = mulberry(seed),
     modulesById = new Map(model.modules.map((m) => [m.id, m]));
   const modes = parameters.modes
@@ -156,8 +157,10 @@ export function simulate(
       let index = 0;
       while (index < cumulative.length - 1 && cumulative[index] < pick) index++;
       const { mode, module } = modes[index];
-      // 故障次数和 MTBF 只数打断任务的故障，与解析评估的口径一致；亚健康的损失照常计入
-      if (mode.kind !== "slow") events++;
+      // 故障次数和 MTBF 只数打断任务的故障，与解析评估的口径一致；亚健康的损失照常计入。
+      // 组网口径看恢复链：在“无感恢复”这一级恢复的不算中断，走完恢复链再计数。
+      if (!graded && mode.kind !== "slow") events++;
+      let transparent = false;
       // 检出，或漏检后被兜底发现；然后沿恢复阶梯逐级尝试，失败才升级。
       // 各段时间已乘该段的影响范围，合计为等效停机时间。
       let stopped =
@@ -178,6 +181,7 @@ export function simulate(
           stopped += exponential(stepHours) * step.impact;
           if (successTo < 0) {
             if (step.rollback) stopped += random() * 2 * mode.reworkHours;
+            transparent = route[at].level === "replay";
             break;
           }
           at = successTo;
@@ -188,6 +192,7 @@ export function simulate(
           relayed = false;
         }
       }
+      if (graded && !transparent) events++;
       stopped *= mode.impact;
       const counted = Math.min(stopped, hours - clock);
       loss += counted;

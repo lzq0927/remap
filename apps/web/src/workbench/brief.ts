@@ -8,10 +8,10 @@ import {
   higherIsBetter,
   layerOf,
   layerPotential,
+  levelNamesOf,
   loadByStage,
   measureCategoryNames,
   measureLayerNames,
-  measureParamNames,
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
@@ -19,7 +19,6 @@ import {
   ROBUST_MARGIN,
   priorityPath,
   readParam,
-  recoveryLevelNames,
   recoveryRoute,
   shapleyInteractions,
   sweetRoute,
@@ -28,6 +27,7 @@ import {
   type Measure,
   type VerificationResult,
 } from "../../../../packages/core/src/index";
+import { recoveryLevelNames, measureParamNames } from "./names";
 import { applyEffect, baseValue, formatParam, isRatio } from "./helpers";
 import {
   duration,
@@ -1155,6 +1155,7 @@ export function buildBrief(
             model,
             applyMeasures(model, new Set(restPath.steps.map((s) => s.id))),
           ),
+          levelNamesOf(model),
         )
       : [];
 
@@ -1837,8 +1838,8 @@ export function buildBrief(
               },
         ],
       ],
-      stagesBefore = loadByStage(baseline),
-      stagesAfter = loadByStage(design),
+      stagesBefore = loadByStage(baseline, levelNamesOf(model)),
+      stagesAfter = loadByStage(design, levelNamesOf(model)),
       names = [
         ...new Set([...stagesBefore, ...stagesAfter].map((s) => s.name)),
       ],

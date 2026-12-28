@@ -15,6 +15,7 @@ import {
   consequenceRareLimit,
   consequenceThreshold,
   loadPerTenThousand,
+  syncTopology,
   targetAtScale,
   targetFromCurve,
   type AllocationMethod,
@@ -22,6 +23,7 @@ import {
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import ArchitectureDiagram from "./ArchitectureDiagram";
+import TopologyPanel from "./TopologyPanel";
 import ReferenceRequirements from "./ReferenceRequirements";
 import { LineChart, chartInk } from "./Charts";
 import {
@@ -36,6 +38,8 @@ import { Disclosure, Fold, Formula, NumberField, Status } from "./ui";
 
 /** 修改规模—目标对照后，当前规模的目标跟着曲线走。 */
 function syncTarget(draft: CoreModel) {
+  // 组网口径按“万卡档”的名义规模查目标，不按实际卡数
+  if (draft.topology) return void syncTopology(draft);
   const target = targetFromCurve(
     draft.scenario.targetCurve,
     draft.scenario.cards,
@@ -86,6 +90,8 @@ export default function StepAllocate() {
 
   return (
     <div className="rw-stack">
+      {/* 组网口径：先定怎么组网，规模和部件数量由它算出 */}
+      {model.topology && <TopologyPanel />}
       {/* 先看全貌：系统目标分到架构上每处硬件是多少，下面再讲目标怎么定、预算怎么分 */}
       <ArchitectureDiagram
         views={["target"]}

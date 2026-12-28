@@ -5,6 +5,7 @@ import {
   modelHash,
   targetAtScale,
   tenThousandCardScenario,
+  topologyScenario,
   upgradeCoreModel,
   verificationLimits,
   verify,
@@ -47,9 +48,23 @@ const tenThousandTask = (now: string): Task => ({
   createdAt: now,
   updatedAt: now,
 });
+/** 组网口径示例任务：先选组网再评估，与前两个示例任务并列。 */
+export const topologyTaskId = "demo-topology";
+const topologyTask = (now: string): Task => ({
+  id: topologyTaskId,
+  name: "组网口径 · 训练集群可用度设计（示例）",
+  status: "active",
+  archived: false,
+  createdAt: now,
+  updatedAt: now,
+});
 /** 示例任务各自的默认场景：没保存过、或“恢复默认场景”时用。 */
 const defaultModelOf = (id: string) =>
-  id === tenThousandTaskId ? tenThousandCardScenario() : defaultCoreModel();
+  id === tenThousandTaskId
+    ? tenThousandCardScenario()
+    : id === topologyTaskId
+      ? topologyScenario()
+      : defaultCoreModel();
 
 function read(): Saved {
   try {
@@ -60,6 +75,8 @@ function read(): Saved {
         // 之前保存的任务原样保留；只在还没有 1 万卡示例任务时补上
         if (!saved.tasks.some((t) => t.id === tenThousandTaskId))
           saved.tasks.push(tenThousandTask(new Date().toISOString()));
+        if (!saved.tasks.some((t) => t.id === topologyTaskId))
+          saved.tasks.push(topologyTask(new Date().toISOString()));
         return saved;
       }
     }
@@ -78,6 +95,7 @@ function read(): Saved {
         updatedAt: now,
       },
       tenThousandTask(now),
+      topologyTask(now),
     ],
     cores: {},
   };

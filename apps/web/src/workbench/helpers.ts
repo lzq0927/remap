@@ -3,9 +3,7 @@ import {
   isRatioParam,
   isScenarioParam,
   makeLadder,
-  measureParamNames,
   readParam,
-  recoveryLevelNames,
   recoveryLevels,
   type CoreModel,
   type FaultMode,
@@ -14,6 +12,7 @@ import {
   type MeasureParam,
   type RecoveryLevel,
 } from "../../../../packages/core/src/index";
+import { recoveryLevelNames, measureParamNames } from "./names";
 import { duration, fit, percent } from "./format";
 
 export const newId = (prefix: string) =>

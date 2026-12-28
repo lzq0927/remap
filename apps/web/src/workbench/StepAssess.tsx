@@ -1,8 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, Plus, Timer, Trash2, TrendingUp } from "lucide-react";
 import {
-  diagramSlotNames,
-  diagramSlots,
+  slotsOf,
   faultKindNames,
   faultKinds,
   layerPotential,
@@ -12,8 +11,10 @@ import {
   type FaultMode,
   type ModuleGap,
 } from "../../../../packages/core/src/index";
+import { diagramSlotNames, wording } from "./names";
 import { useWorkbench } from "./Workbench";
 import ArchitectureDiagram from "./ArchitectureDiagram";
+import RecoveryMixCard from "./RecoveryMixCard";
 import RecoveryChain, { ComputationTrace, LadderEditor } from "./RecoveryChain";
 import { blankMode, blankModule, dropModes, dropModule } from "./helpers";
 import {
@@ -346,9 +347,11 @@ export default function StepAssess() {
           [
             "故障频次",
             frequency(system.ratePerWeek),
-            system.slowRatePerWeek > 0
-              ? `打断任务的故障，MTBF ${duration(system.mtbfHours)}`
-              : `MTBF ${duration(system.mtbfHours)}`,
+            model.topology
+              ? `打断任务的故障，MTBF ${duration(system.mtbfHours)}；不打断的另有 ${frequency(system.slowRatePerWeek)}`
+              : system.slowRatePerWeek > 0
+                ? `打断任务的故障，MTBF ${duration(system.mtbfHours)}`
+                : `MTBF ${duration(system.mtbfHours)}`,
           ],
           [
             "每周损失",
@@ -415,6 +418,8 @@ export default function StepAssess() {
         />
       </div>
 
+      {/* 组网口径：每次故障最后靠哪一级恢复 */}
+      <RecoveryMixCard compare={false} />
       <RecoveryChain />
 
       <Fold
@@ -641,10 +646,12 @@ export default function StepAssess() {
               <p>
                 <strong>单次等效损失。</strong>
                 故障先被检出（概率
-                c），或漏检后被兜底手段发现；然后沿恢复链从小到大走——就地恢复、进程重调度、弹性恢复、CKPT
-                回滚、人工。进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，失败才走
-                CKPT 回滚；CKPT
-                回滚失败转人工。每一级成功才花掉它的耗时，失败白费多少时间单独填（默认不耗时）。各环节的“概率
+                c），或漏检后被兜底手段发现；然后沿恢复链从小到大走——
+                {wording(
+                  "就地恢复、进程重调度、弹性恢复、CKPT 回滚、人工。进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，失败才走 CKPT 回滚；CKPT 回滚失败转人工。",
+                  "无感恢复、step 级、进程级、任务级、人工恢复，前一级成功即恢复，失败才走下一级。在无感恢复这一级恢复的故障不打断任务，不计入系统 MTBF，只计性能损失。",
+                )}
+                每一级成功才花掉它的耗时，失败白费多少时间单独填（默认不耗时）。各环节的“概率
                 × 时间”相加：
               </p>
               <Formula>
@@ -654,8 +661,11 @@ export default function StepAssess() {
               <p>
                 到达ₖ 是走到第 k
                 级的概率（沿上面的走法逐级推出）；pₖ、tₖ、fₖ、κₖ 是第 k
-                级的成功率、成功耗时、失败白费的时间和影响范围。回滚重算只在最终恢复的那一级计一次，CKPT
-                回滚一次的耗时 ≈ 恢复时间 + 保存间隔的一半。
+                级的成功率、成功耗时、失败白费的时间和
+                {wording("影响范围", "性能损失比例")}
+                。回滚重算只在最终恢复的那一级计一次，
+                {wording("CKPT 回滚", "任务级恢复")}
+                一次的耗时 ≈ 恢复时间 + 保存间隔的一半。
               </p>
             </li>
             <li>
@@ -768,14 +778,20 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
           />
         </label>
         <label>
-          <span>{module.scaling === "fixed" ? "全系统数量" : "每卡数量"}</span>
+          <span>
+            {module.scaling === "fixed" ? "全系统数量" : "每卡数量"}
+            {model.topology &&
+              module.unitSource &&
+              "（由组网算出，在第 1 步改）"}
+          </span>
           <NumberField
             label="部件数量"
             value={module.unitsPerCard}
             min={0.0001}
             max={100000}
             digits={4}
-            suffix="件"
+            suffix={module.unitSource === "link" ? "条" : "件"}
+            disabled={!!model.topology && !!module.unitSource}
             onCommit={(v) => patchModule({ unitsPerCard: v })}
           />
         </label>
@@ -811,14 +827,14 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
           <select
             aria-label="架构图上的位置"
             value={
-              (diagramSlots as readonly string[]).includes(module.anchor)
+              (slotsOf(model) as readonly string[]).includes(module.anchor)
                 ? module.anchor
                 : ""
             }
             onChange={(e) => patchModule({ anchor: e.target.value })}
           >
             <option value="">不画在图上（列在图下方）</option>
-            {diagramSlots.map((slot) => (
+            {slotsOf(model).map((slot) => (
               <option key={slot} value={slot}>
                 {diagramSlotNames[slot]}
               </option>
@@ -925,9 +941,9 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
                 />
               </label>
               <label>
-                <span>影响系数</span>
+                <span>{wording("影响系数", "性能损失系数")}</span>
                 <NumberField
-                  label={mode.name + " 的影响系数"}
+                  label={mode.name + wording(" 的影响系数", " 的性能损失系数")}
                   value={mode.impact}
                   factor={100}
                   min={0}
@@ -950,8 +966,9 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
               }
             />
             <p className="rw-mode-result">
-              单次恢复时间 <b>{duration(recoveryTime(mode))}</b>
-              （乘影响系数后等效损失 {duration(lossPerEvent(mode))}） ·{" "}
+              单次恢复时间 <b>{duration(recoveryTime(mode))}</b>（
+              {wording("乘影响系数后", "计入性能损失比例后")}等效损失{" "}
+              {duration(lossPerEvent(mode))}） ·{" "}
               <b>{frequency(modeResult.ratePerWeek)}</b> · 每周损失{" "}
               <b>{hours(modeResult.lossHoursPerWeek)}</b>
             </p>

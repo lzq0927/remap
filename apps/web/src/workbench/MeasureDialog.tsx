@@ -10,9 +10,7 @@ import {
   measureCategoryNames,
   measureLayerNames,
   measureLayers,
-  measureParamNames,
   measureParams,
-  recoveryLevelNames,
   recoveryLevels,
   type EvidenceState,
   type Measure,
@@ -20,6 +18,7 @@ import {
   type MeasureEffect,
   type MeasureParam,
 } from "../../../../packages/core/src/index";
+import { recoveryLevelNames, measureParamNames } from "./names";
 import { useWorkbench } from "./Workbench";
 import { isRatio, newId } from "./helpers";
 import { Dialog, DurationField, NumberField } from "./ui";

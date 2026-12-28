@@ -3620,3 +3620,164 @@ h2.rw-direction {
 .rw-subfold > .rw-card-head > h3 {
   display: none;
 }
+
+/* ---------- 组网口径：系统组网 ---------- */
+.rw-topology-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.rw-topology-presets button {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--rw-line);
+  border-radius: var(--rw-radius);
+  background: var(--rw-surface);
+  color: var(--rw-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.rw-topology-presets button:hover {
+  border-color: var(--rw-accent);
+}
+.rw-topology-presets button.is-active {
+  border-color: var(--rw-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rw-accent) 22%, transparent);
+}
+.rw-topology-presets strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.rw-topology-presets em {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--rw-idle-soft);
+  color: var(--rw-ink-2);
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 500;
+}
+.rw-topology-presets span {
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.rw-topology-stats {
+  margin-top: 14px;
+}
+.rw-topology-stats .rw-stat {
+  box-shadow: none;
+}
+.rw-topology-mtbf {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.rw-topology-mtbf > div {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
+  border-radius: var(--rw-radius);
+  background: var(--rw-idle-soft);
+}
+.rw-topology-mtbf span {
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+}
+.rw-topology-mtbf strong {
+  font-size: 20px;
+  font-weight: 650;
+}
+.rw-topology-mtbf small {
+  color: var(--rw-ink-3);
+  font-size: 12px;
+}
+.rw-topology-form {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 16px;
+}
+.rw-topology-switch > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+.rw-topology-switch em {
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+  font-style: normal;
+}
+@media (max-width: 1000px) {
+  .rw-topology-presets,
+  .rw-topology-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rw-topology-mtbf {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- 组网口径：恢复方式统计 ---------- */
+.rw-mix-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 14px 0 16px;
+}
+.rw-mix-bar {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.rw-mix-bar > span {
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+}
+.rw-mix-bar > div {
+  display: flex;
+  height: 26px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--rw-idle-soft);
+}
+.rw-mix-bar i {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2px;
+  overflow: hidden;
+  color: #fff;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rw-mix-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 8px;
+  border-radius: 50%;
+}
+.rw-mix-note {
+  display: block;
+  margin: 2px 0 0 17px;
+  color: var(--rw-ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.rw-mix-measure {
+  display: inline-block;
+  margin: 2px 10px 2px 0;
+  white-space: nowrap;
+}
+.rw-topology-note {
+  margin-top: 12px;
+}

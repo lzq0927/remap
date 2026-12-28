@@ -12,8 +12,7 @@ import {
   coreModelSchema,
   isScenarioParam,
   defaultMeasures,
-  diagramSlotNames,
-  diagramSlots,
+  slotsOf,
   upgradeCoreModel,
   evidenceStateNames,
   evidenceStates,
@@ -33,6 +32,7 @@ import {
   type MeasureCategory,
   type MeasureLayer,
 } from "../../../../packages/core/src/index";
+import { diagramSlotNames, wording } from "./names";
 import { useWorkbench } from "./Workbench";
 import MeasureDialog from "./MeasureDialog";
 import { LadderEditor } from "./RecoveryChain";
@@ -234,7 +234,7 @@ function ModeLibrary() {
               <th>漏检后发现</th>
               <th>恢复阶梯</th>
               <th>回滚重算</th>
-              <th className="is-num">影响系数</th>
+              <th className="is-num">{wording("影响系数", "性能损失系数")}</th>
               <th className="is-num">单次等效损失</th>
               <th className="is-num">每周损失</th>
               <th>数据来源</th>
@@ -343,7 +343,10 @@ function ModeLibrary() {
                 </td>
                 <td>
                   <NumberField
-                    label={mode.name + " 的影响系数（%）"}
+                    label={
+                      mode.name +
+                      wording(" 的影响系数（%）", " 的性能损失系数（%）")
+                    }
                     value={mode.impact}
                     factor={100}
                     min={0}
@@ -394,9 +397,9 @@ function ModeLibrary() {
         </table>
       </div>
       <p className="rw-hint">
-        单次等效损失 = 影响系数 × [ 检出率 × 检测时间 + (1 − 检出率) ×
-        漏检后发现时间 + 恢复阶梯各级的“到达概率 × (成功率 × 耗时 + 失败率 ×
-        失败耗时)” + 回滚重算
+        单次等效损失 = {wording("影响系数", "性能损失系数")} × [ 检出率 ×
+        检测时间 + (1 − 检出率) × 漏检后发现时间 + 恢复阶梯各级的“到达概率 ×
+        (成功率 × 耗时 + 失败率 × 失败耗时)” + 回滚重算
         ]。恢复阶梯从小到大逐级尝试，点击可修改每一级的成功率与时间；百分数是该级的成功率，最后一级兜底。
       </p>
       {ladderMode && (
@@ -425,7 +428,8 @@ function ModeLibrary() {
           />
           <p className="rw-hint rw-dialog-hint">
             单次恢复时间 <b>{duration(recoveryTime(ladderMode))}</b>
-            （不乘影响系数；乘 {percent(ladderMode.impact, 1)} 后等效损失{" "}
+            （不乘{wording("影响系数", "性能损失比例")}；乘{" "}
+            {percent(ladderMode.impact, 1)} 后等效损失{" "}
             {duration(lossPerEvent(ladderMode))}）。成功率填 0
             表示这种故障不走这一级。
           </p>
@@ -801,7 +805,7 @@ function ModuleLibrary() {
                       <select
                         aria-label={module.name + " 在架构图上的位置"}
                         value={
-                          (diagramSlots as readonly string[]).includes(
+                          (slotsOf(model) as readonly string[]).includes(
                             module.anchor,
                           )
                             ? module.anchor
@@ -812,7 +816,7 @@ function ModuleLibrary() {
                         }
                       >
                         <option value="">不画在图上</option>
-                        {diagramSlots.map((slot) => (
+                        {slotsOf(model).map((slot) => (
                           <option key={slot} value={slot}>
                             {diagramSlotNames[slot]}
                           </option>
@@ -827,10 +831,14 @@ function ModuleLibrary() {
                         max={100000}
                         digits={4}
                         width={88}
+                        disabled={!!model.topology && !!module.unitSource}
                         onCommit={(unitsPerCard) =>
                           patch(module.id, { unitsPerCard })
                         }
                       />
+                      {model.topology && module.unitSource && (
+                        <small className="rw-muted"> 由组网算出</small>
+                      )}
                     </td>
                     <td>
                       <select

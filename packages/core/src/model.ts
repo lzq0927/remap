@@ -53,6 +53,24 @@ export const recoveryLevelNotes: Record<RecoveryLevel, string> = {
   restart: "从最近的检查点恢复并重算",
   manual: "自动手段都失败后由人处理",
 };
+/**
+ * 组网口径下的恢复级别：恢复链的五个档位按恢复粒度命名，从小到大依次尝试。
+ * 档位的内部标识不变（replay / process / elastic / restart / manual），只是含义换成下面这五级。
+ */
+export const gradedLevelNames: Record<RecoveryLevel, string> = {
+  replay: "无感恢复",
+  process: "step 级恢复",
+  elastic: "进程级恢复",
+  restart: "任务级恢复",
+  manual: "人工恢复",
+};
+export const gradedLevelNotes: Record<RecoveryLevel, string> = {
+  replay: "换路重传、降 lane、降载等，任务不中断，只有性能损失",
+  process: "隔离并替换故障资源，从当前 step 继续，不回滚",
+  elastic: "只重新调度出错的进程",
+  restart: "整个任务从最近的检查点恢复并重算",
+  manual: "自动手段都失败后由人处理",
+};
 export const levelSchema = z
   .object({
     /** 这一级的成功率；0 表示不可用。 */
@@ -139,6 +157,7 @@ export const diagramSlots = [
   "l1",
   "l2",
   "optical",
+  "hi-one",
   "storage",
   "power",
   "site-power",
@@ -154,6 +173,7 @@ export const diagramSlotNames: Record<DiagramSlot, string> = {
   l1: "IO Die 与 L1 互联刀片",
   l2: "L2 / Leaf / Spine 与网卡",
   optical: "光模块与光链路",
+  "hi-one": "Hi-ONE",
   storage: "共享存储",
   power: "柜级供电与冷却",
   "site-power": "机房供配电",
@@ -179,6 +199,11 @@ export const moduleSchema = z
     complexity: z.number().finite().positive().max(1e9).nullable(),
     /** 架构图上的位置（diagramSlots 之一）；为空表示不画在图上。 */
     anchor: z.string().trim().max(24).default(""),
+    /**
+     * 数量取自组网（可选，只在有组网数据的模型里用）：hi-one 按每卡的 Hi-ONE 数量，
+     * link 按每卡的光链路数加上超节点对外光链路摊到每卡的数量。设了之后 unitsPerCard 由组网算出。
+     */
+    unitSource: z.enum(["hi-one", "link"]).optional(),
     note,
   })
   .strict();
@@ -413,6 +438,11 @@ export const measureSchema = z
     rationale: note,
     /** 措施的出处，如现有机制库的编号。 */
     source: z.string().trim().max(120).default(""),
+    /**
+     * 措施依赖的组网能力（可选）：link-protection 表示要有冗余链路才能换路重传、降 lane。
+     * 组网不具备时这项措施不生效，即使标成了启用。
+     */
+    requires: z.enum(["link-protection"]).optional(),
   })
   .strict();
 
@@ -479,6 +509,50 @@ export const requirementsSchema = z
   })
   .strict();
 
+/**
+ * 组网（可选）。存在时这份模型按“组网口径”评估：
+ * - 集群规模 = 超节点数 × 每超节点 pod 数 × 每 pod 卡数，Hi-ONE 和光链路的数量也由组网给出；
+ * - 系统 MTBF 只数打断任务的故障：能无感恢复的（换路重传、降 lane、亚健康降载）不算中断，只计性能损失；
+ * - 恢复链五级按“无感 / step 级 / 进程级 / 任务级 / 人工”命名，不再用一个统一的影响范围系数折算。
+ */
+export const topologySchema = z
+  .object({
+    /** 取自哪个典型组网；改过参数后仍保留，用来标出处。 */
+    preset: z.string().trim().max(64).default(""),
+    name: label,
+    /** 每个 pod 的卡数（含备份卡）。 */
+    cardsPerPod: z.number().int().min(1).max(4096),
+    /** 其中的备份卡数。 */
+    spareCardsPerPod: z.number().int().min(0).max(4095).default(0),
+    /** 每个 pod 的刀片（节点）数；0 表示不分刀片。 */
+    bladesPerPod: z.number().int().min(0).max(4096).default(0),
+    /** 每个超节点的 pod 数。 */
+    podsPerSupernode: z.number().int().min(1).max(4096),
+    /** 超节点数。 */
+    supernodes: z.number().int().min(1).max(100000),
+    /** 每个“万卡档”对应的超节点数：10 万卡档就是它的 10 倍。 */
+    supernodesPerTier: z.number().int().min(1).max(10000),
+    /** 每张卡配的 Hi-ONE 数量。 */
+    hiOnePerCard: z.number().finite().min(0).max(64),
+    /** 每张卡对应的光链路数（超节点内）。 */
+    linksPerCard: z.number().finite().min(0).max(64),
+    /** 每个超节点对外（跨超节点）的光链路数。 */
+    uplinksPerSupernode: z.number().finite().min(0).max(100000),
+    /** 组网是否有冗余链路，能做换路重传和降 lane。 */
+    linkProtection: z.boolean(),
+    note,
+  })
+  .strict()
+  .superRefine((topology, ctx) => {
+    if (topology.spareCardsPerPod >= topology.cardsPerPod)
+      ctx.addIssue({
+        code: "custom",
+        path: ["spareCardsPerPod"],
+        message: "备份卡数要小于每个 pod 的卡数",
+      });
+  });
+export type Topology = z.infer<typeof topologySchema>;
+
 export const coreModelSchema = z
   .object({
     schemaVersion: z.literal(coreModelVersion),
@@ -518,6 +592,7 @@ export const coreModelSchema = z
     measures: z.array(measureSchema).max(64),
     allocation: allocationSchema,
     requirements: requirementsSchema.optional(),
+    topology: topologySchema.optional(),
     source: note,
   })
   .strict()
@@ -616,6 +691,71 @@ export type CoreModule = z.infer<typeof moduleSchema>;
 export type FaultMode = z.infer<typeof faultModeSchema>;
 export type Measure = z.infer<typeof measureSchema>;
 export type MeasureEffect = z.infer<typeof effectSchema>;
+
+/** 这份模型是否按组网口径评估。 */
+export const usesTopology = (model: { topology?: unknown }) => !!model.topology;
+/** 恢复级别的名称与说明：组网口径用“无感 / step 级 / 进程级 / 任务级 / 人工”。 */
+export const levelNamesOf = (model: { topology?: unknown }) =>
+  model.topology ? gradedLevelNames : recoveryLevelNames;
+export const levelNotesOf = (model: { topology?: unknown }) =>
+  model.topology ? gradedLevelNotes : recoveryLevelNotes;
+const gradedBaseNames: Partial<Record<BaseParam, string>> = {
+  impact: "性能损失系数",
+};
+const gradedFieldNames: Partial<Record<LevelField, string>> = {
+  impact: "性能损失",
+};
+const gradedParamNames = Object.fromEntries(
+  measureParams.map((param) => {
+    const [level, field] = param.split(".") as [RecoveryLevel, LevelField];
+    return [
+      param,
+      field
+        ? `${gradedLevelNames[level]} · ${gradedFieldNames[field] ?? levelFieldNames[field]}`
+        : (gradedBaseNames[param as BaseParam] ??
+          baseParamNames[param as BaseParam]),
+    ];
+  }),
+) as Record<MeasureParam, string>;
+/** 措施参数的名称：组网口径下恢复级别换成五级名称，影响范围改叫性能损失。 */
+export const paramNamesOf = (model: { topology?: unknown }) =>
+  model.topology ? gradedParamNames : measureParamNames;
+/** 这份模型的架构图上有哪些位置：Hi-ONE 只在组网口径的图上有。 */
+export const slotsOf = (model: { topology?: unknown }): DiagramSlot[] =>
+  diagramSlots.filter((slot) => model.topology || slot !== "hi-one");
+/** 架构图位置的名称：组网口径下光链路单列，Hi-ONE 另有位置。 */
+export const slotNamesOf = (model: {
+  topology?: unknown;
+}): Record<DiagramSlot, string> =>
+  model.topology
+    ? {
+        ...diagramSlotNames,
+        optical: "光链路",
+        l1: "IO Die 与 pod 内互联",
+        l2: "交换设备与网卡",
+      }
+    : diagramSlotNames;
+/**
+ * 降单次损失的措施归到哪一类：改恢复链某一级参数的归那一级，改检出率和检测时间的归检测，
+ * 改回滚重算或公共开销的归检查点。只降故障率或只改备卡冗余的措施不属于这里，返回 null。
+ */
+export type RecoveryClass = RecoveryLevel | "detect" | "checkpoint";
+export function recoveryClassOf(measure: {
+  effects: readonly { param: string }[];
+}): RecoveryClass | null {
+  const params = measure.effects.map((e) => e.param);
+  for (const level of recoveryLevels)
+    if (params.some((p) => p.startsWith(level + "."))) return level;
+  if (
+    params.some(
+      (p) => p === "coverage" || p === "detectHours" || p === "lateDetectHours",
+    )
+  )
+    return "detect";
+  if (params.some((p) => p === "reworkHours" || p === "overhead"))
+    return "checkpoint";
+  return null;
+}
 
 // 默认模块（含早期版本的标识）在架构图上的位置。
 const anchorById: Record<string, DiagramSlot> = {

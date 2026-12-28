@@ -4,8 +4,6 @@ import {
   applyMeasures,
   eventPaths,
   ladderOutcomes,
-  recoveryLevelNames,
-  recoveryLevelNotes,
   recoveryLevels,
   recoveryTime,
   stageLoss,
@@ -15,6 +13,7 @@ import {
   type RecoveryLevel,
   type RecoveryPath,
 } from "../../../../packages/core/src/index";
+import { recoveryLevelNames, recoveryLevelNotes, wording } from "./names";
 import { useWorkbench } from "./Workbench";
 import { duration, frequency, hours, percent } from "./format";
 import { DurationField, NumberField, useTooltip } from "./ui";
@@ -36,10 +35,11 @@ const stageColors: Record<StageKey, string> = {
   restart: "#eb6834",
   manual: "#008300",
 };
-const stageNames: Record<StageKey, string> = {
-  find: "发现故障",
-  ...recoveryLevelNames,
-};
+// 恢复级别的叫法随口径切换，用的时候再取
+const stageNames = new Proxy({} as Record<StageKey, string>, {
+  get: (_, key) =>
+    key === "find" ? "发现故障" : recoveryLevelNames[key as RecoveryLevel],
+});
 const share = (value: number) =>
   percent(value, value > 0 && value < 0.01 ? 2 : 1);
 
@@ -73,7 +73,7 @@ export function LadderEditor({
             <th>失败白费</th>
             <th>成功后</th>
             <th>失败后</th>
-            <th className="is-num">影响范围</th>
+            <th className="is-num">{wording("影响范围", "性能损失")}</th>
             <th>回滚</th>
             <th>必经</th>
           </tr>
@@ -155,7 +155,9 @@ export function LadderEditor({
                   </td>
                   <td>
                     <NumberField
-                      label={name + "的影响范围（%）"}
+                      label={
+                        name + wording("的影响范围（%）", "的性能损失（%）")
+                      }
                       value={step.impact}
                       factor={100}
                       min={0}
@@ -270,12 +272,10 @@ export function LadderEditor({
         </tbody>
       </table>
       <p className="rw-hint">
-        故障被发现后从上到下走：每一级成功后或者就此恢复，或者再走下一级（如弹性恢复换好资源后还要
-        CKPT
-        回滚）；失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0
-        的级别默认跳过；勾选“必经”后不跳过，按失败处理（表示这一步绕不开，但现在还不具备）。失败后无处可去的级别按必定成功计算。“接力参数”用于后一级的表现取决于前一级的情况：例如弹性恢复换好资源之后再做的
-        CKPT
-        回滚，成功率和耗时可以与“进程重调度失败后直接回滚”不同；不勾选则两种情况用同一组参数。
+        {wording(
+          "故障被发现后从上到下走：每一级成功后或者就此恢复，或者再走下一级（如弹性恢复换好资源后还要 CKPT 回滚）；失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0 的级别默认跳过；勾选“必经”后不跳过，按失败处理（表示这一步绕不开，但现在还不具备）。失败后无处可去的级别按必定成功计算。“接力参数”用于后一级的表现取决于前一级的情况：例如弹性恢复换好资源之后再做的 CKPT 回滚，成功率和耗时可以与“进程重调度失败后直接回滚”不同；不勾选则两种情况用同一组参数。",
+          "故障被发现后从上到下走，粒度从小到大：无感恢复（任务不中断）、step 级、进程级、任务级、人工。每一级成功后就此恢复，失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0 的级别默认跳过；勾选“必经”后不跳过，按失败处理。失败后无处可去的级别按必定成功计算。“性能损失”是这一级执行期间损失的产能比例：打断任务的级别是 100%，无感恢复只填降速的比例。在无感恢复这一级恢复的故障不计入系统 MTBF。",
+        )}
       </p>
     </div>
   );
@@ -980,7 +980,9 @@ export default function RecoveryChain({
       <p className="rw-hint">
         {before.kind === "slow"
           ? `亚健康不打断任务：先走亚健康检测（检出率 ${percent(before.coverage, 0)}，诊断 ${duration(before.detectHours)}；漏检的约 ${duration(before.lateDetectHours)} 后才发现），检出后快照 / 降载处置。处置完成之前性能下降，这段时间按性能损耗系数 ${percent(before.impact, 0)} 折算成损失。`
-          : "故障发生后沿恢复链从小到大走，前一级失败才走下一级。每一环的“概率 × 时间”相加，再加上发现故障的等待，就是单次恢复时间；这里的时间都是实际经过的时间，没有乘影响范围。"}
+          : "故障发生后沿恢复链从小到大走，前一级失败才走下一级。每一环的“概率 × 时间”相加，再加上发现故障的等待，就是单次恢复时间；这里的时间都是实际经过的时间，没有乘" +
+            wording("影响范围", "性能损失的比例") +
+            "。"}
       </p>
       <div className="rw-chain-figures">
         <ChainFigure
@@ -1058,7 +1060,10 @@ export default function RecoveryChain({
                         [
                           before.kind === "slow"
                             ? "× 性能损耗系数（处置完成前性能下降的比例）"
-                            : "× 影响范围（一次故障只影响这部分任务）",
+                            : wording(
+                                "× 影响范围（一次故障只影响这部分任务）",
+                                "× 性能损失（无感恢复只损失降速的那部分产能）",
+                              ),
                           percent(beforeScope, 1),
                           percent(afterScope, 1),
                         ],

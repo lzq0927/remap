@@ -28,6 +28,9 @@ import {
   correctRecoveryRoute,
   novemberReferenceScenario,
   tenThousandCardScenario,
+  topologyScenario,
+  topologyCounts,
+  syncTopology,
   targetAtScale,
   targetFromCurve,
   type Analysis,
@@ -42,6 +45,7 @@ import StepAssess from "./StepAssess";
 import StepDesign from "./StepDesign";
 import StepVerify from "./StepVerify";
 import Library from "./Library";
+import { setNaming } from "./names";
 import { downloadDeck, downloadReport } from "./report";
 
 export type SavedVerification = VerificationResult & {
@@ -187,6 +191,8 @@ export default function Workbench({
       </p>
     );
 
+  // 恢复级别、参数和架构图位置的叫法随口径切换：子组件渲染之前先定下来
+  setNaming(model);
   const target = model.scenario.target,
     current = analysis.baseline.system.availability,
     designed = analysis.design.system.availability,
@@ -256,6 +262,20 @@ export default function Workbench({
     goto,
   };
   const StepView = [StepAllocate, StepAssess, StepDesign, StepVerify][step];
+  // 组网口径：第 1 步从组网开始，后面几步按中断和恢复方式的口径说明
+  const stepList = model.topology
+      ? steps.map((item, index) =>
+          index === 0 ? { ...item, name: "组网与目标" } : item,
+        )
+      : steps,
+    purposeList = model.topology
+      ? [
+          "先定怎么组网，规模和部件数量由组网算出；再按规模确定系统目标，分到每个模块。",
+          "由组网、器件失效率、故障模式和恢复链算出现状，标在架构图上；看每种故障最后靠哪一级恢复。",
+          "措施分为组件级和系统级两层；系统级按无感、step 级、进程级、任务级、人工恢复归类，看各级接住多少故障。",
+          purposes[3],
+        ]
+      : purposes;
   // 轨道从现状与目标中较低者下方留出余量起算，便于看清三个位置。
   const floor = Math.max(
       0,
@@ -405,9 +425,10 @@ export default function Workbench({
                           "载入后会用 2026-11-19 的约束研究场景替换当前任务的全部参数（故障模式、措施和目标）。继续？",
                         )
                       )
-                        update((d) =>
-                          Object.assign(d, novemberReferenceScenario()),
-                        );
+                        update((d) => {
+                          delete d.topology;
+                          Object.assign(d, novemberReferenceScenario());
+                        });
                     }}
                   >
                     载入域级约束场景
@@ -424,11 +445,29 @@ export default function Workbench({
                     )
                       update((d) => {
                         delete d.requirements;
+                        delete d.topology;
                         Object.assign(d, tenThousandCardScenario());
                       });
                   }}
                 >
                   载入 1 万卡场景
+                </button>
+                <button
+                  role="menuitem"
+                  title="组网口径：先选组网（pod、超节点、光链路条数），Hi-ONE 每个 50 FIT、光链路每条 1500 FIT；系统 MTBF 只数打断任务的故障，恢复分无感 / step 级 / 进程级 / 任务级 / 人工五级，不按恢复域折算。与默认场景、1 万卡场景互不影响"
+                  onClick={() => {
+                    if (
+                      confirmAction(
+                        "载入后会用组网口径的场景替换当前任务的全部参数（组网、规模、目标、故障模式和措施）；之后可用“恢复默认场景”回到原来的场景。继续？",
+                      )
+                    )
+                      update((d) => {
+                        delete d.requirements;
+                        Object.assign(d, topologyScenario());
+                      });
+                  }}
+                >
+                  载入组网口径场景
                 </button>
                 {!isStatic && (
                   <button
@@ -466,6 +505,17 @@ export default function Workbench({
                 width={132}
                 onCommit={(v) =>
                   update((d) => {
+                    if (d.topology) {
+                      // 组网口径：规模由组网给出，改规模就是改超节点数
+                      d.topology.supernodes = Math.max(
+                        1,
+                        Math.round(
+                          v / topologyCounts(d.topology).cardsPerSupernode,
+                        ),
+                      );
+                      syncTopology(d);
+                      return;
+                    }
                     // 规模变了，目标跟着“规模—目标”对照走
                     d.scenario.cards = Math.round(v);
                     // 有域级要求时按参考规模折算，否则查“规模—目标”对照
@@ -526,12 +576,15 @@ export default function Workbench({
                                 d.scenario.cards);
                       return;
                     }
-                    // 直接改目标，等于给当前规模指定一个目标点
+                    // 直接改目标，等于给当前规模指定一个目标点；组网口径按名义规模（档数 × 1 万）记
                     const curve = d.scenario.targetCurve,
-                      at = curve.findIndex((p) => p.cards === d.scenario.cards);
+                      cards = d.topology
+                        ? topologyCounts(d.topology).nominalCards
+                        : d.scenario.cards,
+                      at = curve.findIndex((p) => p.cards === cards);
                     if (at >= 0) curve[at].target = v;
                     else if (curve.length < 12)
-                      curve.push({ cards: d.scenario.cards, target: v });
+                      curve.push({ cards, target: v });
                   })
                 }
               />
@@ -620,7 +673,7 @@ export default function Workbench({
         </section>
 
         <nav className="rw-steps" aria-label="四步工作流">
-          {steps.map((item, index) => {
+          {stepList.map((item, index) => {
             const Icon = item.icon;
             return (
               <button
@@ -690,16 +743,16 @@ export default function Workbench({
           <main className="rw-main">
             <header className="rw-step-head">
               <h1>
-                第 {step + 1} 步　{steps[step].name}
+                第 {step + 1} 步　{stepList[step].name}
               </h1>
-              <p>{purposes[step]}</p>
+              <p>{purposeList[step]}</p>
             </header>
             <StepView />
             <footer className="rw-step-nav">
               {step > 0 ? (
                 <button className="rw-button" onClick={() => goto(step - 1)}>
                   <ArrowLeft size={16} aria-hidden />
-                  上一步：{steps[step - 1].name}
+                  上一步：{stepList[step - 1].name}
                 </button>
               ) : (
                 <span />
@@ -709,7 +762,7 @@ export default function Workbench({
                   className="rw-button is-primary"
                   onClick={() => goto(step + 1)}
                 >
-                  下一步：{steps[step + 1].name}
+                  下一步：{stepList[step + 1].name}
                   <ArrowRight size={16} aria-hidden />
                 </button>
               )}

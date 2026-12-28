@@ -27,11 +27,11 @@ import {
   higherIsBetter,
   jointSweet,
   layerOf,
+  levelNamesOf,
   loadByStage,
   measureCategoryNames,
   measureLayerNames,
   measureLayers,
-  measureParamNames,
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
@@ -61,6 +61,8 @@ import {
   type SweetMove,
   type SweetSpot,
 } from "../../../../packages/core/src/index";
+import { measureParamNames, wording } from "./names";
+import RecoveryMixCard from "./RecoveryMixCard";
 import { useWorkbench } from "./Workbench";
 import { usageText } from "./StepAssess";
 import MeasureDialog from "./MeasureDialog";
@@ -182,7 +184,10 @@ export default function StepDesign() {
       ...model.measures.filter((m) => m.enabled).map((m) => m.id),
       ...recommendation.add,
     ]);
-    return loadByStage(assess(model, applyMeasures(model, ids))).slice(0, 2);
+    return loadByStage(
+      assess(model, applyMeasures(model, ids)),
+      levelNamesOf(model),
+    ).slice(0, 2);
   }, [model, recommendation]);
   const enable = (ids: string[]) =>
     update((d) => {
@@ -379,6 +384,9 @@ export default function StepDesign() {
         </p>
       )}
 
+      {/* 组网口径：降单次损失的措施按恢复级别归类，看各级接住多少故障 */}
+      <RecoveryMixCard />
+
       <div className="rw-grid is-design">
         <div className="rw-stack">
           {layers.map((layer) => {
@@ -436,8 +444,13 @@ export default function StepDesign() {
                         <h3 className="rw-subhead">
                           {measureCategoryNames[category]}
                           <small>
-                            {categoryHints[category]} · 已启用 {on.length} /{" "}
-                            {group.length}
+                            {category === "recover"
+                              ? wording(
+                                  categoryHints.recover,
+                                  "无感、step 级、进程级、任务级、人工恢复，粒度从小到大",
+                                )
+                              : categoryHints[category]}{" "}
+                            · 已启用 {on.length} / {group.length}
                           </small>
                         </h3>
                       )}
@@ -624,8 +637,12 @@ export default function StepDesign() {
                   <b>组件级高可用</b>
                   作用在第一个因子上：降低器件失效率，对所有后续环节都等比例受益，但只对它针对的器件有效。
                   <b>系统级高可用机制</b>
-                  作用在第二个因子上，按恢复链的先后分为检测（多快、多全地发现）、恢复（就地恢复、进程重调度、CKPT
-                  回滚、人工恢复）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
+                  作用在第二个因子上，按恢复链的先后分为检测（多快、多全地发现）、恢复（
+                  {wording(
+                    "就地恢复、进程重调度、CKPT 回滚、人工恢复",
+                    "无感、step 级、进程级、任务级、人工恢复",
+                  )}
+                  ）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
                   系统级里的<b>备卡冗余</b>
                   一类（容错组网）不在这两个因子里：它缩小降级调度的颗粒度，减少为容错预留的备卡，这部分和故障次数无关，在可用度公式里是单独的一项
                   A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)。
@@ -634,7 +651,9 @@ export default function StepDesign() {
               <li>
                 <p>
                   <strong>措施如何生效。</strong>
-                  每项措施只改动它所作用的故障模式的参数：故障率、检出率、检测时间、恢复阶梯上某一级的成功率与耗时、回滚重算或影响系数。措施不一定对所有故障都有效，所以每项措施有一个“适用比例”，参数按它在现值与目标值之间折算。同一个参数被多项措施“设为”新值时只取最好的一项，不叠加；“按比例降低”的则连乘。改完后用第
+                  每项措施只改动它所作用的故障模式的参数：故障率、检出率、检测时间、恢复阶梯上某一级的成功率与耗时、回滚重算或
+                  {wording("影响系数", "性能损失系数")}
+                  。措施不一定对所有故障都有效，所以每项措施有一个“适用比例”，参数按它在现值与目标值之间折算。同一个参数被多项措施“设为”新值时只取最好的一项，不叠加；“按比例降低”的则连乘。改完后用第
                   2 步同一套公式重新评估，所以“设计后”与“现状”可以直接比较。
                 </p>
               </li>
