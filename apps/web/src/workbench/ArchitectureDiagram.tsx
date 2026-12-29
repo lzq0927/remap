@@ -1287,7 +1287,7 @@ function TopologyDrawing() {
               fill={compute}
               anchor="middle"
             >
-              {clip(pod, 3)}
+              {clip(topology.podName, 3)}
             </T>
           </g>
         );
@@ -1428,7 +1428,7 @@ function TopologyDrawing() {
           折合每卡 {number(counts.linksPerCard)} 条
         </T>
         <T x={776} y={354} size={11.5} fill={muted}>
-          “中断”只数打断任务的次数；无感恢复的不算，性能损失计入周损失
+          “中断”只数打断任务的次数；被接住、不打断任务的不算，性能损失计入周损失
         </T>
       </Hit>
       {/* 交换设备与网卡 */}

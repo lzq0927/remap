@@ -44,13 +44,15 @@ export const topologyInputs = {
   linkDegradedSeconds: 1800,
   linkDegradedLoss: 0.092,
   /**
-   * 带冗余保护的光链路出故障时，换路重传与降 lane 能接住多少（无感恢复）；接不住的走弹性恢复。
-   * 反推：使 72 卡 pod 组网里无感恢复占 71% 左右。
+   * 带冗余保护的光链路出故障时，换路重传与降 lane 能接住多少。接住的不打断任务、不计入故障次数
+   * （算作 MTBF 的补偿，归组件级高可用），只留下降速期间的性能损失；接不住的走弹性恢复。
+   * 0.9 是假设：两条冗余路径同时出问题或器件彻底失效时接不住。
    */
-  linkProtectCoverage: 0.76,
+  linkProtectCoverage: 0.9,
   /**
    * 用户 2026-12-29 给的恢复方式占比（占全部故障次数）：依次是无感、step 级、弹性、进程级、任务级；
    * 进程级写的是“0~1%”，这里取中间值。人工恢复没有给，是余下的部分。
+   * 比较口径：故障构成按现状（不计降故障率的措施），被换路重传与降 lane 接住的光链路故障计为无感。
    */
   recoveryTargets: {
     pod16: {
@@ -69,9 +71,16 @@ export const topologyInputs = {
     },
   } as Record<string, Partial<Record<RecoveryClassKey, number>>>,
   /**
-   * 无感恢复：哪些部件的故障能被哪种机制接住、接住多少、每次损失多久。
-   * 比例是反推的：两种给定组网的恢复方式占比要同时对上，光链路以外的故障里要有约 64% 做成无感、
-   * 约 25% 在 step 级恢复、约 9% 走弹性恢复；这里把它分到各部件上，分法是假设，待用内部数据替换。
+   * 进程重调度（进程级恢复）管哪些故障。用户 2026-12-29 说明：以前说的 30% 是统计出来的占比，不是成功率。
+   * 这里按故障模式对应：故障局限在单卡的计算、内存或软件上时，把出错的进程重新调度拉起即可；
+   * 链路、互联、节点、供电、存储、管理面的故障影响连通性、整节点或公共服务，重调度一个进程解决不了。
+   * 这四种故障在上一代（默认场景）打断任务的故障里合计占 30%，与统计值一致；对应关系是假设，待确认。
+   */
+  processModeIds: ["npu-core-fault", "npu-fault", "hbm-uce", "software-fault"],
+  processSuccess: 1,
+  /**
+   * 无感恢复：每种部件的故障各有各的机制。比例是“这种故障里有多少属于该机制能接住的类型”，
+   * 是假设，待用内部数据替换；取值使两种给定组网算出的恢复方式占比与用户给的大致对上。
    */
   quietMeasures: [
     {
@@ -94,31 +103,46 @@ export const topologyInputs = {
       id: "quiet-node",
       name: "节点部件冗余与在线隔离",
       modeIds: ["node-fault"],
-      share: 0.85,
+      share: 0.6,
       seconds: 10,
-      how: "节点内的 CPU 核、内存条、盘、风扇、电源模块出错时在线隔离或切到冗余件（内存页下线、核下线、盘冗余），节点不下电、任务不中断",
+      how: "节点内的 CPU 核、内存条、盘、风扇、电源模块出错时在线隔离或切到冗余件（内存页下线、核下线、盘冗余），节点不下电、任务不中断；整节点宕机接不住",
     },
     {
       id: "quiet-memory",
       name: "HBM 在线修复与隔离",
       modeIds: ["hbm-uce"],
-      share: 0.6,
+      share: 0.8,
       seconds: 10,
       how: "HBM 出现不可纠正错误的区域在线换到备用行或下线坏页，数据由上层重取，任务不中断",
     },
     {
       id: "quiet-runtime",
-      name: "驱动与运行时自愈",
-      modeIds: ["npu-fault", "software-fault"],
-      share: 0.4,
+      name: "软件运行时自愈",
+      modeIds: ["software-fault"],
+      share: 0.6,
       seconds: 20,
       how: "驱动、固件和运行时的可恢复异常在原地复位重试，对训练任务透明",
     },
   ],
-  /** step 级恢复：只重做出错的这一个 step。能这样恢复的比例是反推的（见上）。 */
-  stepModeIds: ["npu-core-fault", "npu-fault", "hbm-uce", "software-fault"],
-  stepSuccess: 0.8,
-  stepSeconds: 30,
+  /** step 级恢复：只重做出错的这一个 step。每种故障能这样恢复的比例不同（假设）。 */
+  stepMeasures: [
+    {
+      id: "step-recompute",
+      name: "AICore 异常 step 重算",
+      modeIds: ["npu-core-fault"],
+      share: 0.7,
+      seconds: 30,
+      how: "AICore 的瞬时计算异常：复位出错的核，回到这个 step 的起点重算；持续性的坏核要隔离换卡，走弹性恢复",
+    },
+    {
+      id: "step-retry",
+      name: "HBM 与软件异常 step 重试",
+      modeIds: ["hbm-uce", "software-fault"],
+      share: 0.5,
+      seconds: 30,
+      how: "没被在线修复或自愈接住的 HBM 错误和软件异常里，可重入的部分丢掉这个 step 的结果重做；其余的 HBM 错误换卡（弹性恢复），软件异常重新调度进程",
+    },
+  ],
   /** 弹性恢复只对“换掉故障资源就能继续”的硬件故障有用；软件、存储、管理面、机房供电的故障不走这一级。 */
   elasticModeIds: [
     "npu-core-fault",
@@ -165,7 +189,8 @@ function swapLevels(model: CoreModel, a: "process", b: "elastic") {
  * - 其余故障率在 50 万卡基线上统一乘一个系数，使“消除光链路问题后”的万卡 MTBF 是给定的 30 小时。
  * - 不再按恢复域折算：中断类和静默故障一次按打断整个任务计（系数 1），损失多少看它以哪种方式恢复。
  * - 恢复方式分六类，粒度从小到大：无感恢复（任务不中断）、step 级、弹性、进程级、任务级、人工恢复。
- *   现状只有进程级、任务级和人工；系统级措施按这六类分开，各管各的故障，收益分开看。
+ *   每种故障的恢复链由实际管它的措施组成，各不相同；现状只有进程级（管单卡计算、内存和软件故障）、任务级和人工。
+ * - 换路重传与降 lane 归组件级高可用：接住的光链路故障算作 MTBF 的补偿，不计入故障次数和恢复方式统计。
  * - 系统 MTBF 只数打断任务的故障，无感恢复的不算。
  */
 export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
@@ -221,7 +246,7 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
   );
   const fabric = model.modules.find((m) => m.id === "l2-fabric")!;
   fabric.name = "交换设备与网卡";
-  model.modules.find((m) => m.id === "iod-l1")!.name = "IO Die 与 pod 内互联";
+  model.modules.find((m) => m.id === "iod-l1")!.name = "IO Die";
   model.modes = model.modes.filter((m) => m.moduleId !== "optical");
   const fabricAt = model.modes.findIndex((m) => m.id === "fabric-fault");
   model.modes.splice(
@@ -242,6 +267,14 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
       `用户 2026-12-28 给定：按以前代际的统计（脏污等），每条 ${I.linkFit} FIT。现状没有换路重传和降 lane，每次都打断任务`,
     ),
   );
+  // 进程级恢复按故障模式对应：只管单卡计算、内存和软件故障（统计占比约 30%），其余故障现状直接走任务级
+  for (const mode of model.modes)
+    if (mode.ladder.elastic.success > 0)
+      mode.ladder.elastic.success = (
+        I.processModeIds as readonly string[]
+      ).includes(mode.id)
+        ? I.processSuccess
+        : 0;
 
   // ---------- 措施：系统级的按六类恢复方式分开 ----------
   // 去掉与新口径重叠的条目：光模块换代、容错组网，以及原来笼统写在“就地恢复”一级上的几项候选
@@ -278,61 +311,69 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
       evidence: "planned" as const,
       source: "用户方案（2026-12-29），比例为反推",
     },
-    // 无感恢复：每项管一类部件
-    quiet: Measure[] = [
-      {
-        ...made,
-        id: "link-protect",
-        name: "光链路换路重传与降 lane",
-        category: "contain",
-        modeIds: ["link-fault"],
-        effects: [
-          {
-            param: "quiet.success",
-            op: "set",
-            value: I.linkProtectCoverage,
-            cap: 1,
-          },
-          { param: "quiet.hours", op: "set", value: protectHours },
-          { param: "quiet.impact", op: "set", value: protectLoss },
-        ],
-        rationale: `现状没有。带冗余保护的光链路出错时换到冗余路径重传，或者关掉坏的 lane 降速运行，任务不中断。能接住 ${pct(I.linkProtectCoverage, 0)}（反推：使 72 卡 pod 组网里无感恢复占七成左右），接不住的走弹性恢复。代价是性能损失：切换 ${I.linkSwitchSeconds} 秒，之后降速运行 ${I.linkDegradedSeconds / 60} 分钟、期间损失 ${pct(I.linkDegradedLoss)} 的产能，折合每次约 ${fixed((switchHours + degradedHours * I.linkDegradedLoss) * 3600)} 秒（待用实测替换）。只对带冗余保护的光链路有用：适用范围取组网连接表里带保护的光链路占比。`,
-        requires: "link-protection",
-      },
-      ...I.quietMeasures.map(
-        (q): Measure => ({
-          ...made,
-          id: q.id,
-          name: q.name,
-          category: "contain",
-          modeIds: [...q.modeIds],
-          effects: [
-            { param: "quiet.success", op: "set", value: q.share, cap: 1 },
-            { param: "quiet.hours", op: "set", value: hours(q.seconds) },
-            { param: "quiet.impact", op: "set", value: 1 },
-          ],
-          rationale: `${q.how}。能接住 ${pct(q.share, 0)}，每次切换约 ${q.seconds} 秒；接不住的继续走后面的恢复链。比例是按给定的恢复方式占比反推后分到这类部件上的假设，待用内部数据替换。`,
-        }),
-      ),
-    ],
-    step: Measure = {
+    // 组件级：换路重传与降 lane，接住的光链路故障算作 MTBF 的补偿
+    protect: Measure = {
       ...made,
-      id: "step-recompute",
-      name: "step 级重计算",
-      category: "recover",
-      modeIds: [...I.stepModeIds],
+      id: "link-protect",
+      name: "光链路换路重传与降 lane",
+      category: "prevent",
+      modeIds: ["link-fault"],
       effects: [
-        { param: "replay.success", op: "set", value: I.stepSuccess, cap: 1 },
-        { param: "replay.hours", op: "set", value: hours(I.stepSeconds) },
-        { param: "replay.failHours", op: "set", value: hours(I.stepSeconds) },
+        {
+          param: "quiet.success",
+          op: "set",
+          value: I.linkProtectCoverage,
+          cap: 1,
+        },
+        { param: "quiet.hours", op: "set", value: protectHours },
+        { param: "quiet.impact", op: "set", value: protectLoss },
       ],
-      rationale: `瞬时的计算和内存错误、可重入的软件异常：任务不退出，回到出错这个 step 的起点重算，约 ${I.stepSeconds} 秒，不回滚检查点。没被无感恢复接住的这几类故障里，${pct(I.stepSuccess, 0)} 能这样恢复（反推），其余是持续性故障，要换资源，走弹性恢复。`,
-    };
+      source: "用户方案（2026-12-29），比例与性能损失为假设",
+      rationale: `组件级高可用，算作 MTBF 的补偿（用户 2026-12-29）。现状没有。带冗余保护的光链路出错时换到冗余路径重传，或者关掉坏的 lane 降速运行：接住的 ${pct(I.linkProtectCoverage, 0)}（假设）不打断任务、不计入故障次数，系统 MTBF 相应变长；接不住的照常按光链路故障处理。代价是性能损失：切换 ${I.linkSwitchSeconds} 秒，之后降速运行 ${I.linkDegradedSeconds / 60} 分钟、期间损失 ${pct(I.linkDegradedLoss)} 的产能，折合每次约 ${fixed((switchHours + degradedHours * I.linkDegradedLoss) * 3600)} 秒，计入可用度（待用实测替换）。只对带冗余保护的光链路有用：适用范围取组网连接表里带保护的光链路占比。`,
+      requires: "link-protection",
+    },
+    // 无感恢复：每项管一类部件
+    quiet: Measure[] = I.quietMeasures.map(
+      (q): Measure => ({
+        ...made,
+        id: q.id,
+        name: q.name,
+        category: "contain",
+        modeIds: [...q.modeIds],
+        effects: [
+          { param: "quiet.success", op: "set", value: q.share, cap: 1 },
+          { param: "quiet.hours", op: "set", value: hours(q.seconds) },
+          { param: "quiet.impact", op: "set", value: 1 },
+        ],
+        rationale: `${q.how}。这类故障里 ${pct(q.share, 0)} 属于能这样接住的类型，每次切换约 ${q.seconds} 秒；接不住的继续走后面的恢复链。比例是假设，待用内部数据替换。`,
+      }),
+    ),
+    step: Measure[] = I.stepMeasures.map(
+      (q): Measure => ({
+        ...made,
+        id: q.id,
+        name: q.name,
+        category: "recover",
+        modeIds: [...q.modeIds],
+        effects: [
+          { param: "replay.success", op: "set", value: q.share, cap: 1 },
+          { param: "replay.hours", op: "set", value: hours(q.seconds) },
+          { param: "replay.failHours", op: "set", value: hours(q.seconds) },
+        ],
+        rationale: `${q.how}。任务不退出，约 ${q.seconds} 秒，不回滚检查点；走到这一级的故障里 ${pct(q.share, 0)} 能这样恢复（假设，待用内部数据替换）。`,
+      }),
+    );
+  // 组件级的放在组件级措施后面，系统级的按恢复方式的粒度排在进程重调度前面
+  const lastPrevent = model.measures.reduce(
+    (at, m, index) => (m.category === "prevent" ? index : at),
+    -1,
+  );
+  model.measures.splice(lastPrevent + 1, 0, protect);
   model.measures.splice(
     model.measures.indexOf(measure("fast-recover")),
     0,
     ...quiet,
-    step,
+    ...step,
   );
   const sdcStep = measure("sdc-step-recover");
   sdcStep.enabled = true;
@@ -342,9 +383,13 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
   elastic.name = "弹性恢复";
   elastic.modeIds = [...I.elasticModeIds];
   elastic.rationale =
-    "以前没有。持续性的硬件故障：隔离故障的卡、节点或链路，用备份卡补上或缩容，重建通信域后从当前 step 继续：成功率 0.99，耗时 60 秒，不回滚、不重算；失败的 1% 再依次走进程级、任务级恢复。软件、存储、管理面和机房供电的故障换资源解决不了，不走这一级。";
-  measure("fast-recover").rationale =
-    "现有机制，一直在用，改进前后保持一致（进程级恢复）：只重新调度出错的进程，成功率 0.3、耗时 240 秒。在方案里但标为“参数不改进”：推荐和甜点路线都不动它的参数。";
+    "以前没有。持续性的硬件故障：隔离故障的卡、节点或链路，用备份卡补上或缩容，重建通信域后从当前 step 继续：成功率 0.99，耗时 60 秒，不回滚、不重算；失败的 1% 走后面的恢复链。软件、存储、管理面和机房供电的故障换资源解决不了，不走这一级。";
+  const reschedule = measure("fast-recover");
+  reschedule.modeIds = [...I.processModeIds];
+  for (const effect of reschedule.effects)
+    if (effect.param === "elastic.success") effect.value = I.processSuccess;
+  reschedule.rationale =
+    "现有机制，一直在用，改进前后保持一致（进程级恢复）：把出错的进程重新调度拉起，耗时 240 秒。只管故障局限在单卡计算、内存或软件上的四种故障（AICore 相关运行中断、NPU 其余运行中断、HBM 不可纠正错误、软件与未归因中断）；链路、互联、节点、供电、存储、管理面的故障它解决不了，现状直接走任务级恢复。以前说的 30% 是这几种故障在全部故障里的统计占比，不是成功率（用户 2026-12-29）；对应到哪几种故障是假设，待确认。在方案里但标为“参数不改进”。";
   const rollback = measure("fast-checkpoint");
   rollback.effects = rollback.effects.filter(
     (e) => e.param === "restart.hours",
@@ -418,6 +463,6 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
     ? `${counts.tiers} 万卡档`
     : `${fixed(counts.cards / 10000, 1)} 万卡`;
   model.name = `${tierName} · ${topology.name}`;
-  model.source = `组网口径（2026-12-29）：以默认 50 万卡模型的故障库、恢复链和措施库为底，按组网重新搭。用户给定：Hi-ONE 每个 ${I.hiOneFit} FIT、与 NPU 1:1；光链路每条 ${I.linkFit} FIT；消除光链路问题后万卡 MTBF ${I.clearedMtbfHours} 小时；两种给定组网的恢复方式占比。假设或反推、待用内部数据替换：各组网的层数、连接方式和光链路条数；其余故障率取 50 万卡基线的 ${pct(factor, 0)}；各类部件的故障能无感恢复、step 级恢复的比例；换路重传与降 lane 的性能损失。检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次 ${I.checkpointBlockSeconds} 秒，公共开销 ${pct(overhead, 2)}。不做影响范围折算；恢复方式分无感恢复和恢复链 ${recoveryLevels.length} 级，按粒度从小到大尝试。`;
+  model.source = `组网口径（2026-12-29）：以默认 50 万卡模型的故障库、恢复链和措施库为底，按组网重新搭。用户给定：Hi-ONE 每个 ${I.hiOneFit} FIT、与 NPU 1:1；光链路每条 ${I.linkFit} FIT；消除光链路问题后万卡 MTBF ${I.clearedMtbfHours} 小时；72、352、176 三种组网是全光互联；进程重调度的 30% 是统计占比；换路重传与降 lane 归组件级、算作 MTBF 的补偿；两种给定组网的恢复方式占比。假设或反推、待用内部数据替换：各组网的光链路条数；其余故障率取 50 万卡基线的 ${pct(factor, 0)}；每种故障由哪项措施恢复、各能接住多少；换路重传与降 lane 接住的比例和性能损失。检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次 ${I.checkpointBlockSeconds} 秒，公共开销 ${pct(overhead, 2)}。不做影响范围折算；恢复方式分无感恢复和恢复链 ${recoveryLevels.length} 级，按粒度从小到大尝试。`;
   return parseCoreModel(model);
 }

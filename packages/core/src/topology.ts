@@ -103,7 +103,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
     podsPerSupernode: 16,
     supernodes: 9,
     supernodesPerTier: 9,
-    layers: "2 层：pod 内电互联，pod 之间光互联（带冗余保护）",
+    layers: "1 层：全光互联，每卡直接出光到超节点的互联设备（带冗余保护）",
     parts: [
       part("card", "NPU 卡", "pod", 72, "64 张工作卡 + 8 张备份卡（用户给定）"),
       hiOne,
@@ -111,25 +111,14 @@ export const topologyPresets: readonly TopologyPreset[] = [
     connections: [
       link(
         "l1",
-        "第 1 层 · pod 内",
-        "pod",
-        "electrical",
-        "背板电互联，pod 内 72 卡直连，不出光",
-        "card",
-        0,
-        false,
-        "假设：参照 Atlas 950 柜内正交电互联。电互联不单独计链路故障，算在“IO Die 与 pod 内互联”上",
-      ),
-      link(
-        "l2",
-        "第 2 层 · pod 之间",
+        "第 1 层 · 超节点内",
         "supernode",
         "optical",
-        "每个 pod 出光到超节点的互联设备，单层 Clos；2+2 保护，可换路重传、降 lane",
+        "全光互联：每张卡直接出光到超节点的互联设备，单层；带冗余保护，可换路重传、降 lane",
         "card",
         2,
         true,
-        "反推：每卡 2 条（每 pod 144 条），与 Atlas 950 每柜 128 条出柜光链路（每卡 2 条）一致",
+        "全光互联是用户给定的；条数是反推：每卡 2 条（每 pod 144 条）",
       ),
       link(
         "uplink",
@@ -146,7 +135,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
     summary:
       "每个 pod 72 卡（64 + 8 备份），16 个 pod 组成 1152 卡的超节点；万卡档 9 个超节点（10368 卡），50 万卡档 450 个（518400 卡）。",
     source:
-      "用户 2026-12-28 给定：pod 72 卡（64 + 8 备份），超节点 16 个 pod 共 1152 卡，50 万卡档 518400 卡（合 450 个超节点），加上换路重传、降 lane 后万卡 MTBF 约 30 小时。层数、连接方式和光链路条数用户没有给：按每超节点 2560 条（折合每卡 2.22 条）计，这样现状 MTBF 是消除光链路问题后的一半；属反推，待用内部数据替换。备份卡按在位计入故障率，不计入可用度损失。",
+      "用户 2026-12-28 给定：pod 72 卡（64 + 8 备份），超节点 16 个 pod 共 1152 卡，50 万卡档 518400 卡（合 450 个超节点），加上换路重传、降 lane 后万卡 MTBF 约 30 小时。用户 2026-12-29 补充：全光互联，没有电互联层。光链路条数用户没有给：按每超节点 2560 条（折合每卡 2.22 条）计，这样现状 MTBF 是消除光链路问题后的一半；属反推，待用内部数据替换。备份卡按在位计入故障率，不计入可用度损失。",
     note: "",
   },
   {
@@ -160,7 +149,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
     podsPerSupernode: 22,
     supernodes: 30,
     supernodesPerTier: 30,
-    layers: "1 层：每卡直接出光到超节点的互联设备（无冗余保护）",
+    layers: "1 层：全光互联，每卡直接出光到超节点的互联设备（无冗余保护）",
     parts: [
       part("blade", "刀片", "pod", 4, "每刀片 4 卡（用户给定）"),
       part("card", "NPU 卡", "pod", 16, "用户给定"),
@@ -172,11 +161,11 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "第 1 层 · 超节点内",
         "supernode",
         "optical",
-        "刀片出光直连超节点的互联设备，单层全光互联；没有换路重传和降 lane",
+        "全光互联：刀片出光直连超节点的互联设备，单层；没有换路重传和降 lane",
         "pod",
         56,
         false,
-        "反推：每 pod 56 条（每刀片 14 条，折合每卡 3.5 条）",
+        "全光互联是用户给定的；条数是反推：每 pod 56 条（每刀片 14 条，折合每卡 3.5 条）",
       ),
       link(
         "uplink",
@@ -193,7 +182,54 @@ export const topologyPresets: readonly TopologyPreset[] = [
     summary:
       "每个 pod 16 卡（4 个刀片），22 个 pod 组成 352 卡的超节点；万卡档 30 个超节点（10560 卡），50 万卡档 1500 个（528000 卡）。",
     source:
-      "用户 2026-12-28 给定：pod 16 卡（4 个刀片），超节点 352 卡，万卡 30 个超节点，50 万卡 1500 个即 528000 卡；没有链路重传、降 lane 等机制，万卡 MTBF 10 小时左右。层数、连接方式和光链路条数用户没有给：按每超节点 1264 条（折合每卡 3.59 条）计，是在“万卡 MTBF 10 小时左右”和“弹性恢复约占 70%”之间折中反推的（此时现状万卡 MTBF 约 11 小时）；待用内部数据替换。",
+      "用户 2026-12-28 给定：pod 16 卡（4 个刀片），超节点 352 卡，万卡 30 个超节点，50 万卡 1500 个即 528000 卡；没有链路重传、降 lane 等机制，万卡 MTBF 10 小时左右。用户 2026-12-29 补充：全光互联。光链路条数用户没有给：按每超节点 1264 条（折合每卡 3.59 条）计，是在“万卡 MTBF 10 小时左右”和“弹性恢复约占 70%”之间折中反推的（此时现状万卡 MTBF 约 11 小时）；待用内部数据替换。",
+    note: "",
+  },
+  {
+    family: "given",
+    preset: "pod16-176",
+    name: "16 卡 pod · 176 卡超节点",
+    podName: "pod",
+    cardsPerPod: 16,
+    spareCardsPerPod: 0,
+    bladesPerPod: 4,
+    podsPerSupernode: 11,
+    supernodes: 60,
+    supernodesPerTier: 60,
+    layers: "1 层：全光互联，每卡直接出光到超节点的互联设备（无冗余保护）",
+    parts: [
+      part("blade", "刀片", "pod", 4, "假设：与 352 卡超节点相同，每刀片 4 卡"),
+      part("card", "NPU 卡", "pod", 16, "假设：与 352 卡超节点相同"),
+      hiOne,
+    ],
+    connections: [
+      link(
+        "l1",
+        "第 1 层 · 超节点内",
+        "supernode",
+        "optical",
+        "全光互联：刀片出光直连超节点的互联设备，单层；没有换路重传和降 lane",
+        "pod",
+        56,
+        false,
+        "全光互联是用户给定的；条数是假设：与 352 卡超节点相同，每 pod 56 条",
+      ),
+      link(
+        "uplink",
+        "超节点对外",
+        "cluster",
+        "optical",
+        "超节点之间经 Spine-Leaf 互联",
+        "supernode",
+        16,
+        false,
+        "假设：对外条数按 352 卡超节点的一半",
+      ),
+    ],
+    summary:
+      "352 卡超节点的一半：每个 pod 16 卡（4 个刀片），11 个 pod 组成 176 卡的超节点；万卡档 60 个超节点（10560 卡）。",
+    source:
+      "用户 2026-12-29 给定：176 卡超节点，全光互联。其余都是假设：pod 和刀片的构成、光链路条数、没有冗余保护都照 352 卡超节点（按它的一半）填，待用内部数据替换。",
     note: "",
   },
   {

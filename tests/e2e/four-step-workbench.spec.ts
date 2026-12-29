@@ -896,7 +896,7 @@ test("组网口径：先选组网，再评估；恢复分六类统计；不影�
   await expect(page.getByLabel("规模")).toHaveValue("10368");
   await expect(topology).toContainText("10,368 卡");
   // 各层怎么连、多少条，各种部件多少个，都在表里；现状 MTBF 约为消除光链路问题后的一半
-  await expect(topology).toContainText("2 层：pod 内电互联，pod 之间光互联");
+  await expect(topology).toContainText("1 层：全光互联");
   await expect(links).toContainText("20,736");
   await expect(parts.getByLabel("Hi-ONE 数量")).toHaveValue("1");
   await expect(topology).toContainText("14.5 小时");
@@ -906,11 +906,11 @@ test("组网口径：先选组网，再评估；恢复分六类统计；不影�
   // 架构图按组网画，各层连接统一列在“互联”里
   const diagram = page.getByRole("region", { name: "架构上的目标" });
   await expect(diagram).toContainText("代表性超节点 · 1,152 卡");
-  await expect(diagram).toContainText("第 2 层 · pod 之间：光，每卡 2 条");
+  await expect(diagram).toContainText("第 1 层 · 超节点内：光，每卡 2 条");
   await expect(main).not.toContainText("光模块");
 
   // 换一种组网：16 卡 pod、352 卡超节点，单层光互联、没有冗余保护，万卡档 MTBF 10 小时左右
-  await topology.getByRole("radio", { name: /16 卡 pod/ }).click();
+  await topology.getByRole("radio", { name: /^16 卡 pod · 352/ }).click();
   await expect(page.getByLabel("规模")).toHaveValue("10560");
   await expect(topology).toContainText("10.9 小时");
   await expect(topology).toContainText("带保护的光链路占 0%");
@@ -936,17 +936,17 @@ test("组网口径：先选组网，再评估；恢复分六类统计；不影�
   // 表里的数可以直接改：pod 之间的光链路加倍，条数跟着变
   await topology.getByRole("radio", { name: /^72 卡 pod/ }).click();
   await expect(page.getByLabel("规模")).toHaveValue("10368");
-  await links.getByLabel("第 2 层 · pod 之间 条数").fill("4");
-  await links.getByLabel("第 2 层 · pod 之间 条数").blur();
+  await links.getByLabel("第 1 层 · 超节点内 条数").fill("4");
+  await links.getByLabel("第 1 层 · 超节点内 条数").blur();
   await expect(links).toContainText("41,472");
   await expect(topology).toContainText("已改参数");
   await topology.getByRole("radio", { name: /^72 卡 pod/ }).click();
   await expect(links).toContainText("20,736");
   await expect(topology).not.toContainText("已改参数");
 
-  // 第 2 步：现状 97.31%；恢复方式分六类统计
+  // 第 2 步：现状 97.34%；每种故障一条恢复链，再合起来分六类统计
   await steps.getByRole("button", { name: /可用度评估/ }).click();
-  await expect(summary).toContainText("97.31%");
+  await expect(summary).toContainText("97.34%");
   const mix = page.getByRole("region", { name: "恢复方式统计" });
   for (const level of [
     "无感恢复",
@@ -957,26 +957,43 @@ test("组网口径：先选组网，再评估；恢复分六类统计；不影�
     "人工恢复",
   ])
     await expect(mix).toContainText(level);
-  await expect(mix).toContainText("68.3%");
+  // 现状：进程重调度只管单卡计算、内存和软件故障，合计 30.5%（统计占比，不是成功率）
+  await expect(mix).toContainText("30.5%");
+  await expect(mix).toContainText("66.7%");
+  const chains = mix.getByRole("table", { name: "各种故障的恢复链" });
+  await expect(chains.getByRole("row", { name: /光链路故障/ })).toContainText(
+    "任务级恢复 99.0%",
+  );
+  await expect(chains.getByRole("row", { name: /不可纠正错误/ })).toContainText(
+    "进程级恢复 100.0%",
+  );
   await expect(main).toContainText("打断任务的故障，MTBF 14.5 小时");
   for (const word of ["光模块", "影响范围", "影响系数", "就地恢复"])
     await expect(main).not.toContainText(word);
 
-  // 第 3 步：设计后 99.14%；系统级措施按恢复方式分开，算出的占比与给定占比并排
+  // 第 3 步：设计后 99.12%；每种故障的恢复链由实际管它的措施组成
   await steps.getByRole("button", { name: /机制设计/ }).click();
-  await expect(summary).toContainText("99.14%");
+  await expect(summary).toContainText("99.12%");
+  // 换路重传与降 lane 归组件级：接住的光链路故障算作 MTBF 补偿，其余走弹性恢复
+  const linkRow = chains.getByRole("row", { name: /光链路故障/ });
+  await expect(linkRow).toContainText("组件级接住 90.0%");
+  await expect(linkRow).toContainText("弹性恢复 99.0%");
+  const hbmRow = chains.getByRole("row", { name: /不可纠正错误/ });
+  await expect(hbmRow).toContainText("HBM 在线修复与隔离");
+  await expect(hbmRow).toContainText("无感恢复 80.0%");
+  await expect(hbmRow).toContainText("HBM 与软件异常 step 重试");
+  // 合起来的占比，以及与给定占比同口径的对照
   const shares = mix.getByRole("table", { name: "各种恢复方式的占比" });
-  await expect(shares).toContainText("给定占比");
-  await expect(shares).toContainText("70.8%");
-  await expect(shares).toContainText("17.6%");
-  await expect(shares).toContainText("光链路换路重传与降 lane");
-  await expect(shares).toContainText("step 级重计算");
-  // 部件、故障与措施的对应表
-  const map = mix.getByRole("table", { name: "部件故障与措施对应" });
-  await expect(map).toContainText("HBM 在线修复与隔离");
-  await expect(map).toContainText("76.0%");
+  await expect(shares).toContainText("52.3%");
+  await expect(shares).toContainText("33.8%");
+  await expect(shares).toContainText("AICore 异常 step 重算");
+  const given = mix.getByRole("table", { name: "与给定占比对照" });
+  await expect(given).toContainText("71%");
+  await expect(given).toContainText("71.5%");
+  await expect(given).toContainText("17.0%");
   const path = page.getByRole("region", { name: "组合收益路径" });
-  await expect(path).toContainText("MTBF 14.5 小时 → 17.2 小时");
+  await expect(path).toContainText("MTBF 14.5 小时 → 36.9 小时");
+  await expect(path).toContainText("光链路换路重传与降 lane");
   await expect(path).toContainText("系统级措施按恢复方式分开看");
   await expect(path).toContainText("无感恢复");
   for (const word of ["光模块", "影响范围", "影响系数", "就地恢复"])
@@ -992,7 +1009,7 @@ test("组网口径：先选组网，再评估；恢复分六类统计；不影�
   await expect(page.getByText("已保存")).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("规模")).toHaveValue("10368");
-  await expect(summary).toContainText("99.14%");
+  await expect(summary).toContainText("99.12%");
 
   // 恢复默认场景：回到 50 万卡，结果不变，组网面板消失
   await page.getByRole("button", { name: "更多操作" }).click();

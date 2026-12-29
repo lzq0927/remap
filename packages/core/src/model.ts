@@ -845,7 +845,7 @@ export const slotNamesOf = (model: {
     ? {
         ...diagramSlotNames,
         optical: "光链路",
-        l1: "IO Die 与 pod 内互联",
+        l1: "IO Die",
         l2: "交换设备与网卡",
       }
     : diagramSlotNames;

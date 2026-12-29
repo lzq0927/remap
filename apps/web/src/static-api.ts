@@ -36,7 +36,7 @@ type CoreState = {
 type Saved = { tasks: Task[]; cores: Record<string, CoreState> };
 
 // 默认场景有变化时换一个键：浏览器里存着的旧示例任务不会盖住新的默认值
-const storageKey = "remap.static.v13";
+const storageKey = "remap.static.v14";
 export const demoTaskId = "demo";
 /** 1 万卡示例任务：与 50 万卡示例任务并列，各存各的，互不覆盖。 */
 export const tenThousandTaskId = "demo-10k";

@@ -432,7 +432,8 @@ export default function TopologyPanel() {
           条数填 0
           表示这一层不单独计链路故障（如背板电互联，故障算在部件上）。“冗余保护”指链路出错时能换路重传或降
           lane：带保护的光链路占 <b>{percent(counts.protectedShare, 0)}</b>
-          ，第 3 步里对应的无感恢复措施按这个比例生效。
+          ，第 3 步里对应的组件级措施（接住的故障算作 MTBF
+          补偿）按这个比例生效。
         </span>
       </div>
 

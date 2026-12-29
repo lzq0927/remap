@@ -959,24 +959,47 @@ export interface RecoveryShare {
   mttrHours: number;
 }
 export interface RecoveryMix {
-  /** 全部故障事件率（含不打断任务的），次 / 运行小时。 */
+  /** 全部故障事件率（含不打断任务的；不含算作 MTBF 补偿的），次 / 运行小时。 */
   rate: number;
   load: number;
   levels: RecoveryShare[];
+  /**
+   * 被组件级措施接住、算作 MTBF 补偿的故障：不计入上面的次数和各类占比，
+   * 只留下性能损失（load，仍计入系统可用度）。
+   */
+  compensated: { rate: number; load: number };
   /** 每个故障模式的事件最终以哪种方式恢复。 */
   modes: Array<{
     id: string;
     moduleId: string;
     name: string;
     kind: FaultMode["kind"];
+    /** 计入统计的事件率（已扣除算作 MTBF 补偿的部分）。 */
     rate: number;
+    /** 原始事件里被组件级措施接住、算作 MTBF 补偿的比例。 */
+    compensated: number;
     shares: Record<RecoveryClassKey, number>;
   }>;
 }
 /**
+ * 哪些故障模式的“接住不打断”算作 MTBF 的补偿：由组件级（降低失效率一类）措施接住的。
+ * 这部分故障不算故障次数，也不进恢复方式统计。
+ */
+export const compensatedModeIds = (model: Pick<CoreModel, "measures">) =>
+  new Set(
+    model.measures
+      .filter(
+        (m) =>
+          m.category === "prevent" &&
+          m.effects.some((e) => e.param === "quiet.success"),
+      )
+      .flatMap((m) => m.modeIds),
+  );
+/**
  * 恢复方式统计：每次故障最后以哪种方式恢复——无感恢复，或恢复链上的某一级。
  * 一次故障的全部损失（检测等待、前面各级白费的时间、回滚重算）记在它最后恢复的那一类上，
- * 各类损失相加等于系统的故障损失负荷。亚健康不打断任务，整体记在无感恢复里。
+ * 各类损失相加等于系统的故障损失负荷（扣除算作 MTBF 补偿的那部分性能损失）。亚健康不打断任务，整体记在无感恢复里。
+ * 被组件级措施接住的故障（如换路重传与降 lane 接住的光链路故障）算作 MTBF 的补偿，单列在 compensated 里。
  */
 export function recoveryMix(
   model: CoreModel,
@@ -992,37 +1015,56 @@ export function recoveryMix(
     loads = zero();
   let rate = 0,
     load = 0;
+  const masked = compensatedModeIds(model),
+    compensated = { rate: 0, load: 0 };
   const modes = parameters.modes.map((mode) => {
-    const modeRate =
+    const raw =
         (mode.fit *
           unitCount(modules.get(mode.moduleId), model.scenario.cards)) /
         1e9,
       shares = zero();
+    let modeRate = raw,
+      absorbed = 0;
     if (mode.kind === "slow") {
       shares.quiet = 1;
-      rates.quiet += modeRate;
-      loads.quiet += modeRate * lossPerEvent(mode);
-    } else
-      for (const path of eventPaths(mode)) {
-        if (!path.level) continue;
-        shares[path.level] += path.probability;
-        rates[path.level] += modeRate * path.probability;
-        loads[path.level] += modeRate * path.probability * path.lossHours;
+      rates.quiet += raw;
+      loads.quiet += raw * lossPerEvent(mode);
+      load += raw * lossPerEvent(mode);
+    } else {
+      const paths = eventPaths(mode).filter((path) => path.level),
+        caught = masked.has(mode.id)
+          ? paths.find((path) => path.level === "quiet")
+          : undefined;
+      if (caught) {
+        absorbed = caught.probability;
+        compensated.rate += raw * absorbed;
+        compensated.load += raw * absorbed * caught.lossHours;
+        modeRate = raw * (1 - absorbed);
       }
+      for (const path of paths) {
+        if (path === caught || !path.level) continue;
+        if (modeRate > 0)
+          shares[path.level] += path.probability / (1 - absorbed);
+        rates[path.level] += raw * path.probability;
+        loads[path.level] += raw * path.probability * path.lossHours;
+        load += raw * path.probability * path.lossHours;
+      }
+    }
     rate += modeRate;
-    load += modeRate * lossPerEvent(mode);
     return {
       id: mode.id,
       moduleId: mode.moduleId,
       name: mode.name,
       kind: mode.kind,
       rate: modeRate,
+      compensated: absorbed,
       shares,
     };
   });
   return {
     rate,
     load,
+    compensated,
     levels: recoveryClasses.map((level) => ({
       level,
       rate: rates[level],
