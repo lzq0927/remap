@@ -4,16 +4,24 @@ import {
   applyMeasures,
   eventPaths,
   ladderOutcomes,
+  quietName,
+  quietNote,
   recoveryLevels,
   recoveryTime,
   stageLoss,
   stageValues,
   type FaultMode,
   type LadderLevel,
+  type QuietBranch,
   type RecoveryLevel,
   type RecoveryPath,
 } from "../../../../packages/core/src/index";
-import { recoveryLevelNames, recoveryLevelNotes, wording } from "./names";
+import {
+  isGraded,
+  recoveryLevelNames,
+  recoveryLevelNotes,
+  wording,
+} from "./names";
 import { useWorkbench } from "./Workbench";
 import { duration, frequency, hours, percent } from "./format";
 import { DurationField, NumberField, useTooltip } from "./ui";
@@ -47,9 +55,12 @@ const share = (value: number) =>
 export function LadderEditor({
   mode,
   onChange,
+  onQuiet,
 }: {
   mode: FaultMode;
   onChange: (level: RecoveryLevel, change: Partial<LadderLevel>) => void;
+  /** 组网口径：改无感恢复分支（能接住的比例、持续时间、性能损失）。 */
+  onQuiet?: (change: Partial<QuietBranch>) => void;
 }) {
   // 哪些级别可能是“上一级成功后接着做”的：它们可以另填一组接力参数。
   // 上一级现在不具备（成功率为 0）也算，因为措施启用后它就会接上。
@@ -79,6 +90,51 @@ export function LadderEditor({
           </tr>
         </thead>
         <tbody>
+          {isGraded() && onQuiet && mode.kind !== "slow" && (
+            <tr className={(mode.quiet?.success ?? 0) > 0 ? "" : "is-off"}>
+              <td>
+                <strong>0　{quietName}</strong>
+                <small>{quietNote}；接不住的才进下面的恢复链</small>
+              </td>
+              <td>
+                <NumberField
+                  label={mode.name + " · 无感恢复能接住的比例（%）"}
+                  value={mode.quiet?.success ?? 0}
+                  factor={100}
+                  min={0}
+                  max={1}
+                  digits={3}
+                  suffix="%"
+                  width={84}
+                  onCommit={(success) => onQuiet({ success })}
+                />
+              </td>
+              <td>
+                <DurationField
+                  label={mode.name + " · 无感恢复的持续时间"}
+                  value={mode.quiet?.hours ?? 0}
+                  onCommit={(hours) => onQuiet({ hours })}
+                />
+              </td>
+              <td colSpan={3}>
+                <small>不进恢复链，没有失败耗时和走向</small>
+              </td>
+              <td>
+                <NumberField
+                  label={mode.name + " · 无感恢复的性能损失（%）"}
+                  value={mode.quiet?.impact ?? 1}
+                  factor={100}
+                  min={0}
+                  max={1}
+                  digits={2}
+                  suffix="%"
+                  width={80}
+                  onCommit={(impact) => onQuiet({ impact })}
+                />
+              </td>
+              <td colSpan={2} />
+            </tr>
+          )}
           {recoveryLevels.map((level, index) => {
             const step = mode.ladder[level],
               name = `${mode.name} · ${recoveryLevelNames[level]}`,
@@ -274,7 +330,7 @@ export function LadderEditor({
       <p className="rw-hint">
         {wording(
           "故障被发现后从上到下走：每一级成功后或者就此恢复，或者再走下一级（如弹性恢复换好资源后还要 CKPT 回滚）；失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0 的级别默认跳过；勾选“必经”后不跳过，按失败处理（表示这一步绕不开，但现在还不具备）。失败后无处可去的级别按必定成功计算。“接力参数”用于后一级的表现取决于前一级的情况：例如弹性恢复换好资源之后再做的 CKPT 回滚，成功率和耗时可以与“进程重调度失败后直接回滚”不同；不勾选则两种情况用同一组参数。",
-          "故障被发现后从上到下走，粒度从小到大：无感恢复（任务不中断）、step 级、进程级、任务级、人工。每一级成功后就此恢复，失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0 的级别默认跳过；勾选“必经”后不跳过，按失败处理。失败后无处可去的级别按必定成功计算。“性能损失”是这一级执行期间损失的产能比例：打断任务的级别是 100%，无感恢复只填降速的比例。在无感恢复这一级恢复的故障不计入系统 MTBF。",
+          "第 0 行是无感恢复：能接住的那部分故障不打断任务、不进恢复链，只在“持续时间”内损失“性能损失”这么多产能，也不计入系统 MTBF。没接住的从上到下走恢复链，粒度从小到大：step 级、弹性、进程级、任务级、人工。每一级成功后就此恢复，失败后白费“失败白费”的时间，再走下一级或直接转人工。成功率填 0 的级别默认跳过；勾选“必经”后不跳过，按失败处理。失败后无处可去的级别按必定成功计算。恢复链各级的“性能损失”是执行期间损失的产能比例，打断任务的级别是 100%。",
         )}
       </p>
     </div>
@@ -1062,7 +1118,7 @@ export default function RecoveryChain({
                             ? "× 性能损耗系数（处置完成前性能下降的比例）"
                             : wording(
                                 "× 影响范围（一次故障只影响这部分任务）",
-                                "× 性能损失（无感恢复只损失降速的那部分产能）",
+                                "× 性能损失（这一级执行期间损失的产能比例）",
                               ),
                           percent(beforeScope, 1),
                           percent(afterScope, 1),

@@ -425,6 +425,18 @@ function ModeLibrary() {
                 );
               })
             }
+            onQuiet={(change) =>
+              update((d) => {
+                const target = d.modes.find((m) => m.id === ladderMode.id)!;
+                target.quiet = {
+                  success: 0,
+                  hours: 0,
+                  impact: 1,
+                  ...target.quiet,
+                  ...change,
+                };
+              })
+            }
           />
           <p className="rw-hint rw-dialog-hint">
             单次恢复时间 <b>{duration(recoveryTime(ladderMode))}</b>

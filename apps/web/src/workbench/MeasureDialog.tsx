@@ -11,6 +11,8 @@ import {
   measureLayerNames,
   measureLayers,
   measureParams,
+  quietName,
+  quietParams,
   recoveryLevels,
   type EvidenceState,
   type Measure,
@@ -18,7 +20,7 @@ import {
   type MeasureEffect,
   type MeasureParam,
 } from "../../../../packages/core/src/index";
-import { recoveryLevelNames, measureParamNames } from "./names";
+import { isGraded, recoveryLevelNames, measureParamNames } from "./names";
 import { useWorkbench } from "./Workbench";
 import { isRatio, newId } from "./helpers";
 import { Dialog, DurationField, NumberField } from "./ui";
@@ -218,6 +220,15 @@ export default function MeasureDialog({
                   </option>
                 ))}
               </optgroup>
+              {isGraded() && (
+                <optgroup label={quietName + "（不打断任务）"}>
+                  {quietParams.map((param) => (
+                    <option key={param} value={param}>
+                      {measureParamNames[param]}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {recoveryLevels.map((level) => (
                 <optgroup
                   key={level}

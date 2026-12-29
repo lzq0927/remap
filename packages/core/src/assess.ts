@@ -1,4 +1,8 @@
 import {
+  isQuietParam,
+  quietName,
+  recoveryClasses,
+  type RecoveryClassKey,
   higherIsBetter,
   isRatioParam,
   isScenarioParam,
@@ -55,11 +59,15 @@ const modeParams = measureParams.filter(
 );
 const writeParam = (mode: FaultMode, param: MeasureParam, value: number) => {
   const [level, field] = param.split(".") as [RecoveryLevel, LevelField];
-  if (field) mode.ladder[level][field] = value;
+  if (isQuietParam(param)) {
+    const quiet = (mode.quiet ??= { success: 0, hours: 0, impact: 1 });
+    quiet[field as "success" | "hours" | "impact"] = value;
+  } else if (field) mode.ladder[level][field] = value;
   else mode[param as "fit"] = value;
 };
 const cloneMode = (mode: FaultMode): FaultMode => ({
   ...mode,
+  ...(mode.quiet ? { quiet: { ...mode.quiet } } : {}),
   ladder: Object.fromEntries(
     recoveryLevels.map((level) => {
       const step = mode.ladder[level];
@@ -73,6 +81,7 @@ const cloneMode = (mode: FaultMode): FaultMode => ({
 /** 改恢复级别的成功率或耗时的措施，同样作用在这一级的接力参数上（以接力参数自己的现值为基准）。 */
 const relayField = (param: MeasureParam) => {
   const [level, field] = param.split(".") as [RecoveryLevel, LevelField];
+  if (isQuietParam(param)) return null;
   return field === "success" || field === "hours" || field === "failHours"
     ? { level, field }
     : null;
@@ -86,13 +95,15 @@ export const unitCount = (module: CoreModule | undefined, cards: number) =>
       ? module.unitsPerCard
       : module.unitsPerCard * cards;
 
-/** 措施依赖的组网能力是否具备；没有依赖的措施总是可用。 */
+/** 措施依赖的组网能力是否具备（有没有带冗余保护的链路）；没有依赖的措施总是可用。 */
 export const measureAvailable = (
   model: Pick<CoreModel, "topology">,
   measure: Pick<Measure, "requires">,
 ) =>
   measure.requires !== "link-protection" ||
-  model.topology?.linkProtection === true;
+  !!model.topology?.connections.some(
+    (c) => c.protected && c.medium === "optical" && c.count > 0,
+  );
 
 /** 预先整理“哪些措施改哪个故障模式的哪个参数”，供反复求值时使用。 */
 function indexChanges(model: CoreModel) {
@@ -243,7 +254,15 @@ export function createEvaluator(model: CoreModel) {
         .filter((entry) => entry.list.length > 0),
     ),
     baseLoss = model.modes.map((mode) => lossPerEvent(mode)),
-    scratch = model.modes.map(cloneMode);
+    scratch = model.modes.map(cloneMode),
+    // 一种故障模式的损失只取决于“管它的那几项措施里启用了哪些”：
+    // 按这个组合记下算过的结果，同样的组合不再重算（数值与逐次计算完全相同）。
+    owners = touched.map((entries) => [
+      ...new Set(entries.flatMap((entry) => entry.list.map((c) => c.id))),
+    ]),
+    seen = owners.map((ids) =>
+      ids.length <= 30 ? new Map<number, number>() : null,
+    );
   return (enabled: ReadonlySet<string>) => {
     let load = 0;
     for (let row = 0; row < model.modes.length; row++) {
@@ -251,6 +270,18 @@ export function createEvaluator(model: CoreModel) {
       if (!touched[row].length) {
         load += mode.fit * scale[row] * baseLoss[row];
         continue;
+      }
+      const memo = seen[row];
+      let key = 0;
+      if (memo) {
+        const ids = owners[row];
+        for (let bit = 0; bit < ids.length; bit++)
+          if (enabled.has(ids[bit])) key |= 1 << bit;
+        const known = memo.get(key);
+        if (known !== undefined) {
+          load += known;
+          continue;
+        }
       }
       const resolved = scratch[row];
       for (const { param, list } of touched[row]) {
@@ -269,7 +300,9 @@ export function createEvaluator(model: CoreModel) {
             base[relay.field],
           );
       }
-      load += resolved.fit * scale[row] * lossPerEvent(resolved);
+      const loss = resolved.fit * scale[row] * lossPerEvent(resolved);
+      memo?.set(key, loss);
+      load += loss;
     }
     return (
       ((1 -
@@ -289,7 +322,16 @@ type ChainParameters = Pick<
   | "reworkHours"
   | "impact"
   | "ladder"
->;
+> &
+  Pick<Partial<FaultMode>, "quiet">;
+/** 无感恢复分支：能接住的比例，以及接住的每次事件的等效损失（小时）。 */
+export const quietOf = (mode: ChainParameters) => {
+  const share = mode.quiet?.success ?? 0;
+  return {
+    share,
+    lossHours: share > 0 ? mode.quiet!.hours * mode.quiet!.impact : 0,
+  };
+};
 /** 恢复链上的一步：实际成功率，以及成功、失败后各走到哪一步（−1 表示到此结束）。 */
 export interface RouteStep {
   level: RecoveryLevel;
@@ -418,9 +460,13 @@ export interface StageLoss {
   rework: number;
   /** 回滚重算按“在哪一级恢复”拆开。 */
   levelRework: Record<RecoveryLevel, number>;
+  /** 无感恢复分支的期望损失（已按接住的比例加权）；没有这条分支时为 0。 */
+  quiet: number;
 }
 export function stageLoss(mode: ChainParameters): StageLoss {
-  const k = mode.impact,
+  const quiet = quietOf(mode),
+    // 没被无感恢复接住的那部分才走检测和恢复链
+    k = mode.impact * (1 - quiet.share),
     outcomes = ladderOutcomes(mode),
     zero = () =>
       Object.fromEntries(recoveryLevels.map((level) => [level, 0])) as Record<
@@ -439,6 +485,7 @@ export function stageLoss(mode: ChainParameters): StageLoss {
     levels,
     rework: k * outcomes.reduce((sum, o) => sum + o.reworkHours, 0),
     levelRework,
+    quiet: quiet.share * quiet.lossHours,
   };
 }
 /** 单次事件的等效损失时间（等效 MTTR）：检测与恢复链各段期望之和。 */
@@ -448,12 +495,16 @@ export function lossPerEvent(mode: ChainParameters) {
     recovery +=
       entry.step.impact * time +
       (entry.step.rollback && entry.successTo < 0 ? ok * mode.reworkHours : 0);
-  return (
-    mode.impact *
-    (mode.coverage * mode.detectHours +
-      (1 - mode.coverage) * mode.lateDetectHours +
-      recovery)
-  );
+  const chain =
+      mode.impact *
+      (mode.coverage * mode.detectHours +
+        (1 - mode.coverage) * mode.lateDetectHours +
+        recovery),
+    quiet = quietOf(mode);
+  // 无感恢复接住的部分不进检测和恢复链，只有降速期间的性能损失
+  return quiet.share > 0
+    ? quiet.share * quiet.lossHours + (1 - quiet.share) * chain
+    : chain;
 }
 /**
  * 去掉影响范围的折算：模式的影响系数和各级的影响范围都按 1。
@@ -463,6 +514,8 @@ export function actualTime<T extends ChainParameters>(mode: T): T {
   return {
     ...mode,
     impact: 1,
+    // 恢复链上的实际时间只看打断任务的那部分，不含无感恢复分支
+    quiet: undefined,
     ladder: Object.fromEntries(
       recoveryLevels.map((level) => [
         level,
@@ -500,7 +553,7 @@ export function levelBenefit(mode: ChainParameters) {
 }
 /** 一条恢复路径上的一段：检测、某一级的一次尝试，或回滚重算。 */
 export interface PathSegment {
-  stage: "detect" | "late" | "rework" | RecoveryLevel;
+  stage: "detect" | "late" | "rework" | "quiet" | RecoveryLevel;
   /** 恢复级别的这次尝试是否成功；其余段恒为 true。 */
   ok: boolean;
   /** 等效损失时间（小时，已乘影响范围和影响系数）。 */
@@ -509,7 +562,7 @@ export interface PathSegment {
 export interface RecoveryPath {
   detected: boolean;
   /** 最终在哪一级恢复；null 表示没有配置恢复级别。 */
-  level: RecoveryLevel | null;
+  level: RecoveryLevel | "quiet" | null;
   probability: number;
   segments: PathSegment[];
   lossHours: number;
@@ -556,7 +609,20 @@ export function eventPaths(mode: ChainParameters): RecoveryPath[] {
   };
   if (route.length) visit(0, 1, []);
   else ends.push({ level: null, probability: 1, segments: [], lossHours: 0 });
-  return (
+  const quiet = quietOf(mode),
+    caught: RecoveryPath[] =
+      quiet.share > 0
+        ? [
+            {
+              detected: true,
+              level: "quiet",
+              probability: quiet.share,
+              segments: [{ stage: "quiet", ok: true, hours: quiet.lossHours }],
+              lossHours: quiet.lossHours,
+            },
+          ]
+        : [];
+  const walked = (
     [
       { detected: true, share: mode.coverage, wait: mode.detectHours },
       {
@@ -578,28 +644,29 @@ export function eventPaths(mode: ChainParameters): RecoveryPath[] {
       return {
         detected: branch.detected,
         level: end.level,
-        probability: branch.share * end.probability,
+        probability: (1 - quiet.share) * branch.share * end.probability,
         segments,
         lossHours: segments.reduce((sum, segment) => sum + segment.hours, 0),
       };
     }),
   );
+  return caught.concat(walked);
 }
 
-/** 一次事件在“无感恢复”这一级恢复的概率：任务不中断。 */
-export function transparentShare(mode: ChainParameters) {
-  const first = walkRoute(mode)[0];
-  return first && first.entry.level === "replay" && first.entry.successTo < 0
-    ? first.ok
-    : 0;
+/** 一次事件不打断任务的概率（组网口径）：亚健康不打断任务，其余看无感恢复能接住多少。 */
+export function transparentShare(
+  mode: ChainParameters & { kind?: FaultMode["kind"] },
+) {
+  return mode.kind === "slow" ? 1 : quietOf(mode).share;
 }
 
-/** 无感恢复的那部分事件的期望损失（小时，已按概率加权）：检测等待加降速期间的性能损失。 */
-export function transparentLoss(mode: ChainParameters) {
-  let loss = 0;
-  for (const path of eventPaths(mode))
-    if (path.level === "replay") loss += path.probability * path.lossHours;
-  return loss;
+/** 不打断任务的那部分事件的期望损失（小时，已按概率加权）：性能损失。 */
+export function transparentLoss(
+  mode: ChainParameters & { kind?: FaultMode["kind"] },
+) {
+  if (mode.kind === "slow") return lossPerEvent(mode);
+  const quiet = quietOf(mode);
+  return quiet.share * quiet.lossHours;
 }
 
 export interface ModeResult {
@@ -832,7 +899,7 @@ export function assess(
 }
 
 export interface StageShare {
-  id: "detect" | "late" | "rework" | RecoveryLevel;
+  id: "detect" | "late" | "rework" | "quiet" | RecoveryLevel;
   name: string;
   /** 这一环节的损失负荷（事件率 × 这一环节的期望损失时间），各环节合计等于系统损失负荷。 */
   load: number;
@@ -856,12 +923,14 @@ export function loadByStage(
     for (const level of recoveryLevels)
       add(level, mode.rate * mode.stages.levels[level]);
     add("rework", mode.rate * mode.stages.rework);
+    add("quiet", mode.rate * mode.stages.quiet);
   }
   const load = [...totals.values()].reduce((sum, value) => sum + value, 0),
     names = {
       detect: "检测",
       late: "漏检后发现",
       rework: "回滚重算",
+      quiet: quietName,
       ...levelNames,
     };
   return [...totals]
@@ -877,8 +946,8 @@ export function loadByStage(
 
 /** 恢复方式统计里的一行：一类恢复方式处理了多少事件、带来多少损失。 */
 export interface RecoveryShare {
-  level: RecoveryLevel;
-  /** 在这一级恢复的事件率，次 / 运行小时。 */
+  level: RecoveryClassKey;
+  /** 以这种方式恢复的事件率，次 / 运行小时。 */
   rate: number;
   /** 占全部故障事件的比例。 */
   share: number;
@@ -894,19 +963,20 @@ export interface RecoveryMix {
   rate: number;
   load: number;
   levels: RecoveryShare[];
-  /** 每个故障模式的事件最终在哪一级恢复。 */
+  /** 每个故障模式的事件最终以哪种方式恢复。 */
   modes: Array<{
     id: string;
     moduleId: string;
     name: string;
+    kind: FaultMode["kind"];
     rate: number;
-    shares: Record<RecoveryLevel, number>;
+    shares: Record<RecoveryClassKey, number>;
   }>;
 }
 /**
- * 恢复方式统计：每次故障最终在恢复链的哪一级恢复，各级处理的事件占比和损失占比。
- * 一次事件的全部损失（检测等待、之前各级白费的时间、回滚重算）都记在最终恢复的那一级上，
- * 所以各级损失之和等于系统的故障损失。
+ * 恢复方式统计：每次故障最后以哪种方式恢复——无感恢复，或恢复链上的某一级。
+ * 一次故障的全部损失（检测等待、前面各级白费的时间、回滚重算）记在它最后恢复的那一类上，
+ * 各类损失相加等于系统的故障损失负荷。亚健康不打断任务，整体记在无感恢复里。
  */
 export function recoveryMix(
   model: CoreModel,
@@ -914,8 +984,8 @@ export function recoveryMix(
 ): RecoveryMix {
   const modules = new Map(model.modules.map((m) => [m.id, m])),
     zero = () =>
-      Object.fromEntries(recoveryLevels.map((level) => [level, 0])) as Record<
-        RecoveryLevel,
+      Object.fromEntries(recoveryClasses.map((key) => [key, 0])) as Record<
+        RecoveryClassKey,
         number
       >,
     rates = zero(),
@@ -928,18 +998,24 @@ export function recoveryMix(
           unitCount(modules.get(mode.moduleId), model.scenario.cards)) /
         1e9,
       shares = zero();
-    for (const path of eventPaths(mode)) {
-      if (!path.level) continue;
-      shares[path.level] += path.probability;
-      rates[path.level] += modeRate * path.probability;
-      loads[path.level] += modeRate * path.probability * path.lossHours;
-    }
+    if (mode.kind === "slow") {
+      shares.quiet = 1;
+      rates.quiet += modeRate;
+      loads.quiet += modeRate * lossPerEvent(mode);
+    } else
+      for (const path of eventPaths(mode)) {
+        if (!path.level) continue;
+        shares[path.level] += path.probability;
+        rates[path.level] += modeRate * path.probability;
+        loads[path.level] += modeRate * path.probability * path.lossHours;
+      }
     rate += modeRate;
     load += modeRate * lossPerEvent(mode);
     return {
       id: mode.id,
       moduleId: mode.moduleId,
       name: mode.name,
+      kind: mode.kind,
       rate: modeRate,
       shares,
     };
@@ -947,7 +1023,7 @@ export function recoveryMix(
   return {
     rate,
     load,
-    levels: recoveryLevels.map((level) => ({
+    levels: recoveryClasses.map((level) => ({
       level,
       rate: rates[level],
       share: rate > 0 ? rates[level] / rate : 0,

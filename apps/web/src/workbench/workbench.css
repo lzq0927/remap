@@ -3781,3 +3781,135 @@ h2.rw-direction {
 .rw-topology-note {
   margin-top: 12px;
 }
+
+/* ---------- 组网口径：部件表、连接表、组网对照 ---------- */
+.rw-topology-family + .rw-topology-family {
+  margin-top: 4px;
+}
+.rw-topology-family > h3 {
+  margin: 14px 0 0;
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.rw-topology-family .rw-topology-presets {
+  margin-top: 8px;
+}
+.rw-topology-presets button > b {
+  color: var(--rw-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.rw-topology-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.rw-topology-title span {
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.rw-topology-table input:not([type="checkbox"]),
+.rw-topology-table select {
+  width: 100%;
+  min-width: 0;
+}
+.rw-topology-table td {
+  vertical-align: top;
+}
+.rw-topology-table td:first-child {
+  min-width: 132px;
+}
+.rw-topology-table td.is-num {
+  white-space: nowrap;
+}
+.rw-topology-table td.is-num .rw-number,
+.rw-topology-table td.is-num input {
+  max-width: 96px;
+  margin-left: auto;
+}
+.rw-topology-how {
+  min-width: 260px;
+}
+.rw-topology-how small,
+.rw-topology-compare td small {
+  display: block;
+  margin-top: 3px;
+  color: var(--rw-ink-3);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.rw-topology-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 10px;
+}
+.rw-topology-actions .rw-button {
+  flex: none;
+}
+.rw-topology-actions .rw-hint {
+  margin: 0;
+}
+.rw-topology-compare td {
+  vertical-align: top;
+}
+.rw-topology-compare tr.is-current td {
+  background: color-mix(in srgb, var(--rw-accent) 6%, transparent);
+}
+.rw-path-row.is-stage.is-group {
+  padding-left: 28px;
+  background: none;
+  color: var(--rw-ink-2);
+  font-size: 12.5px;
+}
+.rw-mix-map th .rw-mix-note,
+.rw-mix-map td .rw-mix-note {
+  margin-left: 0;
+}
+.rw-mix-map th small,
+.rw-mix-map td small {
+  display: block;
+  font-weight: 400;
+}
+.rw-mix-measure i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+}
+.rw-topology-table select {
+  min-width: 76px;
+}
+.rw-topology-table th:nth-child(2),
+.rw-topology-table[aria-label="连接方式"] th:nth-child(10),
+.rw-topology-table[aria-label="部件数量"] th:nth-child(6) {
+  min-width: 148px;
+}
+.rw-table td.rw-mix-list {
+  min-width: 260px;
+  white-space: normal;
+}
+.rw-table td.rw-mix-list .rw-mix-measure {
+  display: inline-block;
+  margin: 1px 12px 1px 0;
+}
+.rw-topology-table td:nth-child(2) select {
+  min-width: 150px;
+}
+.rw-topology-compare td:first-child {
+  max-width: 210px;
+  white-space: normal;
+}
+.rw-topology-compare .rw-topology-how {
+  min-width: 0;
+  max-width: 470px;
+  white-space: normal;
+}

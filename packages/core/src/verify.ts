@@ -160,14 +160,18 @@ export function simulate(
       // 故障次数和 MTBF 只数打断任务的故障，与解析评估的口径一致；亚健康的损失照常计入。
       // 组网口径看恢复链：在“无感恢复”这一级恢复的不算中断，走完恢复链再计数。
       if (!graded && mode.kind !== "slow") events++;
-      let transparent = false;
+      // 亚健康不打断任务；无感恢复能接住的那部分也不打断，只有性能损失
+      let transparent = graded && mode.kind === "slow";
+      const quiet = mode.quiet,
+        caught = !!quiet && quiet.success > 0 && random() < quiet.success;
       // 检出，或漏检后被兜底发现；然后沿恢复阶梯逐级尝试，失败才升级。
       // 各段时间已乘该段的影响范围，合计为等效停机时间。
-      let stopped =
-        random() < mode.coverage
+      let stopped = caught
+        ? 0
+        : random() < mode.coverage
           ? mode.detectHours
           : exponential(mode.lateDetectHours);
-      const route = routes[index];
+      const route = caught ? [] : routes[index];
       // 接力进入（上一级成功后交过来）的级别可以另有一组成功率和耗时
       let relayed = false;
       for (let at = route.length ? 0 : -1; at >= 0; ) {
@@ -181,7 +185,6 @@ export function simulate(
           stopped += exponential(stepHours) * step.impact;
           if (successTo < 0) {
             if (step.rollback) stopped += random() * 2 * mode.reworkHours;
-            transparent = route[at].level === "replay";
             break;
           }
           at = successTo;
@@ -192,8 +195,12 @@ export function simulate(
           relayed = false;
         }
       }
-      if (graded && !transparent) events++;
       stopped *= mode.impact;
+      if (caught) {
+        transparent = true;
+        stopped = exponential(quiet!.hours) * quiet!.impact;
+      }
+      if (graded && !transparent) events++;
       const counted = Math.min(stopped, hours - clock);
       loss += counted;
       moduleLoss[module] += counted;

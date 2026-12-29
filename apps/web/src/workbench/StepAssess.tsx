@@ -649,7 +649,7 @@ export default function StepAssess() {
                 c），或漏检后被兜底手段发现；然后沿恢复链从小到大走——
                 {wording(
                   "就地恢复、进程重调度、弹性恢复、CKPT 回滚、人工。进程重调度成功即恢复，失败走弹性恢复；弹性恢复成功即恢复，失败才走 CKPT 回滚；CKPT 回滚失败转人工。",
-                  "无感恢复、step 级、进程级、任务级、人工恢复，前一级成功即恢复，失败才走下一级。在无感恢复这一级恢复的故障不打断任务，不计入系统 MTBF，只计性能损失。",
+                  "step 级、弹性、进程级、任务级、人工恢复，前一级成功即恢复，失败才走下一级。能被无感恢复接住的故障不进恢复链：不打断任务，不计入系统 MTBF，只计切换或降速期间的性能损失。",
                 )}
                 每一级成功才花掉它的耗时，失败白费多少时间单独填（默认不耗时）。各环节的“概率
                 × 时间”相加：
@@ -790,7 +790,7 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
             min={0.0001}
             max={100000}
             digits={4}
-            suffix={module.unitSource === "link" ? "条" : "件"}
+            suffix="件"
             disabled={!!model.topology && !!module.unitSource}
             onCommit={(v) => patchModule({ unitsPerCard: v })}
           />
@@ -962,6 +962,18 @@ function ModuleEditor({ moduleId }: { moduleId: string }) {
                     d.modes.find((m) => m.id === mode.id)!.ladder[level],
                     change,
                   );
+                })
+              }
+              onQuiet={(change) =>
+                update((d) => {
+                  const target = d.modes.find((m) => m.id === mode.id)!;
+                  target.quiet = {
+                    success: 0,
+                    hours: 0,
+                    impact: 1,
+                    ...target.quiet,
+                    ...change,
+                  };
                 })
               }
             />

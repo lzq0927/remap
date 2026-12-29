@@ -1,32 +1,41 @@
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import {
   applyMeasures,
   measureAvailable,
+  quietName,
+  quietNote,
   recoveryClassOf,
-  recoveryLevels,
+  recoveryClasses,
   recoveryMix,
-  type RecoveryLevel,
+  topologyInputs,
+  type RecoveryClassKey,
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import { recoveryLevelNames, recoveryLevelNotes } from "./names";
 import { duration, frequency, percent } from "./format";
 import { Disclosure } from "./ui";
 
-const colors: Record<RecoveryLevel, string> = {
-  replay: "#1baf7a",
-  process: "#2a78d6",
+const colors: Record<RecoveryClassKey, string> = {
+  quiet: "#1baf7a",
+  replay: "#2a78d6",
+  process: "#7a5af8",
   elastic: "#eda100",
   restart: "#eb6834",
   manual: "#b42318",
 };
+const nameOf = (key: RecoveryClassKey) =>
+  key === "quiet" ? quietName : recoveryLevelNames[key];
+const noteOf = (key: RecoveryClassKey) =>
+  key === "quiet" ? quietNote : recoveryLevelNotes[key];
 const share = (value: number) =>
   value === 0
     ? "0%"
     : percent(value, value < 0.001 ? 3 : value < 0.0995 ? 2 : 1);
 
 /**
- * 恢复方式统计（组网口径）：每次故障最后靠哪一级恢复。
- * 降单次损失的措施按它改的那一级归类，旁边标出经它这一级处理的故障占全部故障的比例。
+ * 恢复方式统计（组网口径）：每次故障最后以哪种方式恢复——无感恢复，或恢复链上的某一级。
+ * 降单次损失的措施按它管的恢复方式归类，旁边标出经它处理的故障占全部故障的比例；
+ * 再往下是部件、故障与措施的对应表。
  */
 export default function RecoveryMixCard({
   compare = true,
@@ -43,19 +52,24 @@ export default function RecoveryMixCard({
   if (!model.topology) return null;
   const now = compare ? after : before,
     weekly = (rate: number) => frequency(rate * 168),
-    // 措施按它改的恢复级别归类；经它处理的故障 = 它作用的故障模式里在这一级恢复的那部分
+    // 用户给过恢复方式占比的组网：并排列出来对照
+    given = compare
+      ? topologyInputs.recoveryTargets[model.topology.preset]
+      : undefined,
+    // 措施按它管的恢复方式归类；经它处理的故障 = 它作用的故障模式里以这种方式恢复的那部分
     measures = model.measures
       .filter((m) => m.enabled && measureAvailable(model, m))
       .map((m) => ({ measure: m, level: recoveryClassOf(m) }))
       .filter(
-        (entry): entry is typeof entry & { level: RecoveryLevel } =>
+        (entry): entry is typeof entry & { level: RecoveryClassKey } =>
           !!entry.level &&
-          (recoveryLevels as readonly string[]).includes(entry.level),
+          (recoveryClasses as readonly string[]).includes(entry.level),
       )
       .map(({ measure, level }) => ({
         id: measure.id,
         name: measure.name,
         level,
+        modeIds: measure.modeIds,
         share:
           after.rate > 0
             ? after.modes
@@ -66,8 +80,12 @@ export default function RecoveryMixCard({
                 ) / after.rate
             : 0,
       })),
+    // 管检测的措施（检出率、检测时间）：不属于某种恢复方式，在对应表里用灰点标出
+    detectors = model.measures.filter(
+      (m) => m.enabled && recoveryClassOf(m) === "detect",
+    ),
     interrupts = (mix: typeof before) =>
-      mix.rate - (mix.levels.find((l) => l.level === "replay")?.rate ?? 0),
+      mix.rate - (mix.levels.find((l) => l.level === "quiet")?.rate ?? 0),
     modes = [...now.modes]
       .filter((mode) => mode.rate > 0)
       .sort((a, b) => b.rate - a.rate);
@@ -75,9 +93,10 @@ export default function RecoveryMixCard({
   return (
     <section className="rw-card" aria-label="恢复方式统计">
       <div className="rw-card-head">
-        <h2>恢复方式统计：每次故障最后靠哪一级恢复</h2>
+        <h2>恢复方式统计：每次故障最后以哪种方式恢复</h2>
         <span className="rw-muted">
           全部故障 {weekly(before.rate)}
+          {compare && ` → ${weekly(after.rate)}`}
           ，其中打断任务的 {weekly(interrupts(before))}
           {compare && ` → ${weekly(interrupts(after))}`}
         </span>
@@ -98,9 +117,7 @@ export default function RecoveryMixCard({
                 label +
                 "：" +
                 mix.levels
-                  .map(
-                    (l) => `${recoveryLevelNames[l.level]} ${share(l.share)}`,
-                  )
+                  .map((l) => `${nameOf(l.level)} ${share(l.share)}`)
                   .join("，")
               }
             >
@@ -115,7 +132,7 @@ export default function RecoveryMixCard({
                     }}
                   >
                     {l.share >= 0.08 &&
-                      `${recoveryLevelNames[l.level]} ${percent(l.share, 0)}`}
+                      `${nameOf(l.level)} ${percent(l.share, 0)}`}
                   </i>
                 ))}
             </div>
@@ -123,11 +140,12 @@ export default function RecoveryMixCard({
         ))}
       </div>
       <div className="rw-table-wrap">
-        <table className="rw-table">
+        <table className="rw-table" aria-label="各种恢复方式的占比">
           <thead>
             <tr>
               <th>恢复方式</th>
               <th className="is-num">处理的故障占比</th>
+              {given && <th className="is-num">给定占比</th>}
               <th className="is-num">次数</th>
               <th className="is-num">每次等效损失</th>
               <th className="is-num">占故障损失</th>
@@ -135,7 +153,7 @@ export default function RecoveryMixCard({
             </tr>
           </thead>
           <tbody>
-            {recoveryLevels.map((level) => {
+            {recoveryClasses.map((level) => {
               const b = before.levels.find((l) => l.level === level)!,
                 a = after.levels.find((l) => l.level === level)!,
                 own = measures.filter((m) => m.level === level),
@@ -157,14 +175,21 @@ export default function RecoveryMixCard({
                       className="rw-mix-dot"
                       style={{ background: colors[level] }}
                     />
-                    {recoveryLevelNames[level]}
-                    <small className="rw-mix-note">
-                      {recoveryLevelNotes[level]}
-                    </small>
+                    {nameOf(level)}
+                    <small className="rw-mix-note">{noteOf(level)}</small>
                   </th>
                   <td className="is-num">
                     {cell(pair(share(b.share), share(a.share)))}
                   </td>
+                  {given && (
+                    <td className="is-num">
+                      {given[level] === undefined
+                        ? "—"
+                        : level === "elastic"
+                          ? "0~1%"
+                          : percent(given[level]!, 0)}
+                    </td>
+                  )}
                   <td className="is-num">
                     {cell(pair(weekly(b.rate), weekly(a.rate)))}
                   </td>
@@ -180,7 +205,7 @@ export default function RecoveryMixCard({
                     {cell(pair(share(b.lossShare), share(a.lossShare)))}
                   </td>
                   {compare && (
-                    <td>
+                    <td className="rw-mix-list">
                       {own.length ? (
                         own.map((m) => (
                           <span key={m.id} className="rw-mix-measure">
@@ -199,26 +224,34 @@ export default function RecoveryMixCard({
         </table>
       </div>
       <p className="rw-hint">
-        恢复链按粒度从小到大依次尝试，前一级成功就此恢复，失败才走下一级；一次故障的全部损失（发现故障的等待、前面各级白费的时间、回滚重算）都记在它最后恢复的那一级上，各级损失相加等于系统的故障损失。无感恢复不打断任务，不计入系统
+        无感恢复接住的故障不打断任务，只有切换或降速期间的性能损失，不计入系统
         MTBF（现状 {duration(analysis.baseline.system.mtbfHours)}
         {compare && `，方案后 ${duration(analysis.design.system.mtbfHours)}`}
-        ），它的“等效损失”是降速期间的性能损失
+        ）；亚健康降速也不打断任务，一并记在无感恢复里。没接住的进恢复链，按粒度从小到大依次尝试，前一级成功就此恢复，失败才走下一级；一次故障的全部损失（发现故障的等待、前面各级白费的时间、回滚重算）都记在它最后恢复的那一类上，各类损失相加等于系统的故障损失。
+        {given &&
+          "“给定占比”是用户给的这种组网的恢复方式占比，“处理的故障占比”是按下面的对应关系算出来的，两者对不上的地方就是对应关系还要调的地方。"}
         {compare &&
-          "。“对应措施”只列已启用、改恢复链参数的措施；只改检出率、检测时间或故障率的措施不属于某一级恢复，不在这张表里"}
-        。
+          "“对应措施”只列已启用、管某一种恢复方式的措施；只改检出率、检测时间或故障率的措施不在这张表里。"}
       </p>
-      <Disclosure title="按故障模式看：每种故障最后靠哪一级恢复">
+      <Disclosure
+        title="部件、故障与措施的对应关系：每种故障靠哪种方式、哪项措施恢复"
+        defaultOpen={compare}
+      >
         <div className="rw-table-wrap">
-          <table className="rw-table">
+          <table
+            className="rw-table rw-mix-map"
+            aria-label="部件故障与措施对应"
+          >
             <thead>
               <tr>
-                <th>故障模式</th>
+                <th>部件 · 故障</th>
                 <th className="is-num">次数</th>
-                {recoveryLevels.map((level) => (
+                {recoveryClasses.map((level) => (
                   <th key={level} className="is-num">
-                    {recoveryLevelNames[level]}
+                    {nameOf(level)}
                   </th>
                 ))}
+                {compare && <th>管这种故障的措施</th>}
               </tr>
             </thead>
             <tbody>
@@ -226,27 +259,71 @@ export default function RecoveryMixCard({
                 const module = model.modules.find(
                     (m) => m.id === mode.moduleId,
                   ),
-                  base = before.modes.find((m) => m.id === mode.id);
+                  base = before.modes.find((m) => m.id === mode.id),
+                  // 只列真正接住这种故障的措施：对应的恢复方式占到 0.5% 以上
+                  own = measures.filter(
+                    (m) =>
+                      m.modeIds.includes(mode.id) &&
+                      mode.shares[m.level] >= 0.005,
+                  ),
+                  found = detectors.filter((m) => m.modeIds.includes(mode.id));
                 return (
                   <tr key={mode.id}>
                     <th>
-                      {module?.name} · {mode.name}
+                      {module?.name}
+                      <small className="rw-mix-note">{mode.name}</small>
                     </th>
-                    <td className="is-num">{weekly(mode.rate)}</td>
-                    {recoveryLevels.map((level) => (
+                    <td className="is-num">
+                      {weekly(mode.rate)}
+                      <small className="rw-mix-note">
+                        {share(now.rate > 0 ? mode.rate / now.rate : 0)}
+                      </small>
+                    </td>
+                    {recoveryClasses.map((level) => (
                       <td key={level} className="is-num">
-                        {compare && base && (
-                          <span className="rw-muted">
-                            {share(base.shares[level])} →{" "}
-                          </span>
-                        )}
                         {mode.shares[level] > 0 ? (
                           <b>{share(mode.shares[level])}</b>
                         ) : (
-                          share(0)
+                          <span className="rw-muted">—</span>
                         )}
+                        {compare &&
+                          base &&
+                          base.shares[level] > 0 &&
+                          Math.abs(base.shares[level] - mode.shares[level]) >
+                            5e-4 && (
+                            <small className="rw-mix-note">
+                              现状 {share(base.shares[level])}
+                            </small>
+                          )}
                       </td>
                     ))}
+                    {compare && (
+                      <td className="rw-mix-list">
+                        {found.map((m) => (
+                          <span key={m.id} className="rw-mix-measure">
+                            <i style={{ background: "#98a2b3" }} />
+                            {m.name}
+                          </span>
+                        ))}
+                        {own.length ? (
+                          recoveryClasses.map((level) => {
+                            const list = own.filter((m) => m.level === level);
+                            return list.length ? (
+                              <Fragment key={level}>
+                                {list.map((m) => (
+                                  <span key={m.id} className="rw-mix-measure">
+                                    <i style={{ background: colors[level] }} />
+                                    {m.name}
+                                  </span>
+                                ))}
+                              </Fragment>
+                            ) : null;
+                          })
+                        ) : found.length ? null : (
+                          <span className="rw-muted">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -255,10 +332,10 @@ export default function RecoveryMixCard({
         </div>
         <p className="rw-hint">
           {compare
-            ? "每格是“现状 → 方案后”在这一级恢复的比例，一行相加为 100%。次数按方案后的故障率计。"
-            : "每格是现状下在这一级恢复的比例，一行相加为 100%。"}
-          不同的故障对象走的恢复方式不同：在“基础库配置”里改某个故障模式的恢复阶梯，或在第
-          3 步改措施作用的故障模式，这张表随之变化。
+            ? "每格是方案后这种故障以该方式恢复的比例，一行相加为 100%；与现状不同的格子下面标了现状的比例。次数按方案后的故障率计，下面的小字是占全部故障的比例。最后一列只列接住这种故障 0.5% 以上的措施，圆点颜色对应恢复方式，灰点是管检测的措施。"
+            : "每格是现状下这种故障以该方式恢复的比例，一行相加为 100%。次数下面的小字是占全部故障的比例。"}
+          哪种故障能靠哪种方式恢复，由措施作用的故障模式和它的成功率决定：在第 3
+          步点开措施改“作用的故障模式”和参数，这张表随之变化。
         </p>
       </Disclosure>
     </section>

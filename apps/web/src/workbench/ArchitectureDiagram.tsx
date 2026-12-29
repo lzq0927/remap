@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import {
+  linkMediumNames,
   slotsOf,
   topologyCounts,
   type DiagramSlot,
@@ -1160,6 +1161,18 @@ function TopologyDrawing() {
     cellW = Math.min(18, Math.floor((280 - (cols - 1) * 4) / cols)),
     gridBottom = 304 + rows * 18,
     number = (value: number) => String(Number(value.toFixed(2))),
+    // 英文名（如 pod）与前后的中文之间留空格
+    pod = /^[\x20-\x7e]+$/.test(topology.podName)
+      ? ` ${topology.podName} `
+      : topology.podName,
+    basis = (per: string) =>
+      per === "card" ? "每卡" : per === "pod" ? `每${pod}`.trim() : "每超节点",
+    clip = (text: string, max: number) =>
+      text.length > max ? text.slice(0, max - 1) + "…" : text,
+    outward = counts.connections.filter(
+      (c) => c.scope === "cluster" && c.count > 0,
+    ),
+    shownLinks = counts.connections.slice(0, 4),
     parts: [string, DiagramSlot][] = [
       ["AICore", "aicore"],
       ["NPU 其余", "npu"],
@@ -1181,11 +1194,11 @@ function TopologyDrawing() {
         </T>
         <T x={28} y={62} fill={muted}>
           全集群 {count(topology.supernodes)} 个超节点
-          {topology.uplinksPerSupernode > 0 &&
-            `，每个超节点对外 ${count(topology.uplinksPerSupernode)} 条光链路`}
+          {outward.length > 0 &&
+            `，每个超节点对外 ${count(outward.reduce((sum, c) => sum + c.perSupernode, 0))} 条链路`}
         </T>
         <T x={28} y={84} size={11.5} fill={muted}>
-          交换设备的指标与超节点内的合并标注，光链路的指标标在“光链路”上
+          交换设备的指标与超节点内的合并标注；各层连接见右侧“互联”
         </T>
         <Equipment x={560} y={24} w={130} label="交换设备" slot="l2" />
         <Equipment x={706} y={60} w={130} label="交换设备" slot="l2" />
@@ -1229,7 +1242,7 @@ function TopologyDrawing() {
         代表性超节点 · {count(counts.cardsPerSupernode)} 卡
       </T>
       <T x={300} y={146} fill={muted}>
-        {count(topology.podsPerSupernode)} 个 pod × {topology.cardsPerPod}{" "}
+        {count(topology.podsPerSupernode)} 个{pod} × {topology.cardsPerPod}{" "}
         卡；全集群 {count(topology.supernodes)} 个超节点、{count(counts.cards)}{" "}
         卡
       </T>
@@ -1274,22 +1287,23 @@ function TopologyDrawing() {
               fill={compute}
               anchor="middle"
             >
-              pod
+              {clip(pod, 3)}
             </T>
           </g>
         );
       })}
       <T x={40} y={240} size={11.5} fill={muted}>
-        每个超节点 {count(topology.podsPerSupernode)} 个 pod，下面展开其中一个
+        每个超节点 {count(topology.podsPerSupernode)} 个{pod}，下面展开其中一个
       </T>
 
       {/* pod 展开 */}
       <Box x={28} y={262} w={716} h={486} />
       <T x={44} y={288} size={14} weight={650}>
-        pod 展开 · {topology.cardsPerPod} 卡
+        {pod.trimStart()}展开 · {topology.cardsPerPod} 卡
         {topology.spareCardsPerPod > 0 &&
           `（${work} 工作 + ${topology.spareCardsPerPod} 备份）`}
-        {topology.bladesPerPod > 0 && ` · ${topology.bladesPerPod} 个刀片`}
+        {topology.bladesPerPod > 1 &&
+          ` · ${topology.bladesPerPod} 个刀片或节点`}
       </T>
       <Hit slot="npu">
         {Array.from({ length: shownCards }, (_, i) => {
@@ -1323,7 +1337,7 @@ function TopologyDrawing() {
         })}
         <T x={44} y={gridBottom + 14} size={11.5} fill={muted}>
           一格一张卡
-          {byBlade && topology.bladesPerPod > 1 && "，每行一个刀片"}
+          {byBlade && topology.bladesPerPod > 1 && "，每行一个刀片或节点"}
           {topology.spareCardsPerPod > 0 && "，虚线为备份卡"}
           {shownCards < topology.cardsPerPod && `（只画了前 ${shownCards} 张）`}
         </T>
@@ -1349,9 +1363,6 @@ function TopologyDrawing() {
           </Hit>
         );
       })}
-      <T x={672} y={552} size={11} fill={muted}>
-        每卡 {number(topology.hiOnePerCard)} 个
-      </T>
 
       {/* 供电冷却与管理面 */}
       <Hit slot="power">
@@ -1375,7 +1386,7 @@ function TopologyDrawing() {
         <Tag x={408} y={652} slot="management" />
       </Hit>
 
-      {/* 光链路 */}
+      {/* 互联：各层连接 */}
       <Hit slot="optical">
         <Box
           x={760}
@@ -1386,37 +1397,37 @@ function TopologyDrawing() {
           stroke={networkStroke}
         />
         <T x={776} y={184} size={14} weight={650} fill={network}>
-          光链路
+          互联
         </T>
-        <T x={776} y={206} fill={muted}>
-          每卡 {number(topology.linksPerCard)} 条
-          {topology.uplinksPerSupernode > 0 &&
-            ` + 每个超节点对外 ${count(topology.uplinksPerSupernode)} 条`}
+        <T x={814} y={184} size={11.5} fill={muted}>
+          {clip(topology.layers, 37)}
         </T>
-        <T x={776} y={225} size={11.5} fill={muted}>
-          每个超节点 {count(counts.linksPerSupernode)} 条，折合每卡{" "}
-          {number(counts.linksPerCard)} 条；全集群 {count(counts.links)} 条
-        </T>
-        <T
-          x={776}
-          y={245}
-          size={11.5}
-          weight={600}
-          fill={topology.linkProtection ? "#0a7a3d" : "#b42318"}
-        >
-          {topology.linkProtection
-            ? "有冗余链路：可以换路重传、降 lane，链路故障不打断任务"
-            : "没有冗余链路：不能换路重传、降 lane，链路故障直接打断任务"}
-        </T>
-        {[0, 1, 2, 3].map((i) => (
-          <Link
-            key={i}
-            d={`M1100 ${176 + i * 8}H1236`}
-            dashed={!topology.linkProtection && i > 1}
-          />
+        {shownLinks.map((link, i) => (
+          <T key={link.id} x={776} y={206 + i * 17} size={11.5} fill={muted}>
+            {clip(link.name, 14)}：{linkMediumNames[link.medium]}
+            {link.count > 0
+              ? link.per === "supernode"
+                ? `，每超节点 ${count(link.perSupernode)} 条`
+                : `，${basis(link.per)} ${number(link.count)} 条、每超节点 ${count(link.perSupernode)} 条`
+              : "，不单独计链路故障"}
+            {link.medium === "optical" &&
+              link.count > 0 &&
+              (link.protected ? "，带保护" : "，无保护")}
+          </T>
         ))}
-        <Tag x={776} y={266} slot="optical" w={236} />
-        <T x={776} y={338} size={11.5} fill={muted}>
+        {counts.connections.length > shownLinks.length && (
+          <T x={1236} y={184} size={11.5} fill={muted} anchor="end">
+            共 {counts.connections.length} 层
+          </T>
+        )}
+        <Tag x={776} y={278} slot="optical" w={236} />
+        <T x={1024} y={296} size={11.5} fill={muted}>
+          光链路 {count(counts.links)} 条
+        </T>
+        <T x={1024} y={314} size={11.5} fill={muted}>
+          折合每卡 {number(counts.linksPerCard)} 条
+        </T>
+        <T x={776} y={354} size={11.5} fill={muted}>
           “中断”只数打断任务的次数；无感恢复的不算，性能损失计入周损失
         </T>
       </Hit>

@@ -35,6 +35,9 @@ import {
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
+  measureGroupNames,
+  measureGroupOf,
+  measureGroups,
   pathStageNames,
   pathStageOf,
   pathStages,
@@ -57,6 +60,7 @@ import {
   type MeasureLayer,
   type MeasureParam,
   type PathOrder,
+  type MeasureGroup,
   type PathStage,
   type SweetMove,
   type SweetSpot,
@@ -125,6 +129,18 @@ const layerInfo: Record<
     categories: ["detect", "recover", "contain", "checkpoint", "tolerate"],
   },
 };
+/** 组网口径：系统级措施按故障检测和六类恢复方式分组。 */
+const systemGroups = measureGroups.filter((g) => g !== "component");
+const groupHints: Partial<Record<MeasureGroup, string>> = {
+  detect: "提高检出率、缩短检测时间、兜底发现漏检",
+  quiet: "故障被冗余、纠错、重传接住，任务不中断，只有性能损失",
+  replay: "只重做出错的这一个 step，不退出、不回滚",
+  process: "隔离并替换故障资源，从当前 step 继续",
+  elastic: "只重新拉起出错的进程",
+  restart: "整个任务从检查点恢复并重算",
+  manual: "自动手段都失败后由人处理",
+  other: "不属于某一种恢复方式的系统级措施",
+};
 const categoryHints: Record<MeasureCategory, string> = {
   prevent: "按器件降低失效率",
   detect: "提高检出率、缩短检测时间、兜底发现漏检",
@@ -169,6 +185,7 @@ export default function StepDesign() {
       designGaps,
       baselineGaps,
     } = analysis,
+    graded = !!model.topology,
     [adding, setAdding] = useState<MeasureCategory>(),
     [editing, setEditing] = useState<string>(),
     target = model.scenario.target,
@@ -423,56 +440,68 @@ export default function StepDesign() {
                   {layer === measureLayers[0] &&
                     "卡片里的“改进前”就是第 2 步的现状参数，在这里改会同步到现状评估；“改进后”是这项措施要做到的值。"}
                 </p>
-                {info.categories.map((category) => {
-                  const group = items.filter((m) => m.category === category),
-                    on = group.filter((m) => m.enabled),
-                    off = group
-                      .filter((m) => !m.enabled && !m.hold)
-                      .sort((a, b) => gainOf(b).marginal - gainOf(a).marginal),
-                    held = group.filter((m) => !m.enabled && m.hold),
-                    card = (measure: Measure) => (
-                      <MeasureCard
-                        key={measure.id}
-                        measure={measure}
-                        contribution={gainOf(measure)}
-                        onEdit={() => setEditing(measure.id)}
-                      />
+                {(graded && layer === "system"
+                  ? systemGroups.map((key) => ({
+                      key: key as string,
+                      title: measureGroupNames[key],
+                      hint: groupHints[key] ?? "",
+                      group: items.filter((m) => measureGroupOf(m) === key),
+                    }))
+                  : info.categories.map((category) => ({
+                      key: category as string,
+                      title: measureCategoryNames[category],
+                      hint: categoryHints[category],
+                      group: items.filter((m) => m.category === category),
+                    }))
+                )
+                  .filter((section) => !graded || section.group.length > 0)
+                  .map(({ key: category, title, hint, group }) => {
+                    const on = group.filter((m) => m.enabled),
+                      off = group
+                        .filter((m) => !m.enabled && !m.hold)
+                        .sort(
+                          (a, b) => gainOf(b).marginal - gainOf(a).marginal,
+                        ),
+                      held = group.filter((m) => !m.enabled && m.hold),
+                      card = (measure: Measure) => (
+                        <MeasureCard
+                          key={measure.id}
+                          measure={measure}
+                          contribution={gainOf(measure)}
+                          onEdit={() => setEditing(measure.id)}
+                        />
+                      );
+                    return (
+                      <div key={category} className="rw-measure-group">
+                        {info.categories.length > 1 && (
+                          <h3 className="rw-subhead">
+                            {title}
+                            <small>
+                              {hint} · 已启用 {on.length} / {group.length}
+                            </small>
+                          </h3>
+                        )}
+                        {group.length === 0 && (
+                          <p className="rw-empty">这一类还没有措施。</p>
+                        )}
+                        {on.length > 0 && (
+                          <div className="rw-measures">{on.map(card)}</div>
+                        )}
+                        {held.length > 0 && (
+                          <>
+                            <h4 className="rw-candidate-head">
+                              暂不优化 {held.length} 项
+                              <small>保持现状，不进入推荐方案和组合排序</small>
+                            </h4>
+                            <div className="rw-candidates">
+                              {held.map(card)}
+                            </div>
+                          </>
+                        )}
+                        <Candidates items={off} render={card} />
+                      </div>
                     );
-                  return (
-                    <div key={category} className="rw-measure-group">
-                      {info.categories.length > 1 && (
-                        <h3 className="rw-subhead">
-                          {measureCategoryNames[category]}
-                          <small>
-                            {category === "recover"
-                              ? wording(
-                                  categoryHints.recover,
-                                  "无感、step 级、进程级、任务级、人工恢复，粒度从小到大",
-                                )
-                              : categoryHints[category]}{" "}
-                            · 已启用 {on.length} / {group.length}
-                          </small>
-                        </h3>
-                      )}
-                      {group.length === 0 && (
-                        <p className="rw-empty">这一类还没有措施。</p>
-                      )}
-                      {on.length > 0 && (
-                        <div className="rw-measures">{on.map(card)}</div>
-                      )}
-                      {held.length > 0 && (
-                        <>
-                          <h4 className="rw-candidate-head">
-                            暂不优化 {held.length} 项
-                            <small>保持现状，不进入推荐方案和组合排序</small>
-                          </h4>
-                          <div className="rw-candidates">{held.map(card)}</div>
-                        </>
-                      )}
-                      <Candidates items={off} render={card} />
-                    </div>
-                  );
-                })}
+                  })}
               </section>
             );
           })}
@@ -640,7 +669,7 @@ export default function StepDesign() {
                   作用在第二个因子上，按恢复链的先后分为检测（多快、多全地发现）、恢复（
                   {wording(
                     "就地恢复、进程重调度、CKPT 回滚、人工恢复",
-                    "无感、step 级、进程级、任务级、人工恢复",
+                    "无感、step 级、弹性、进程级、任务级、人工恢复",
                   )}
                   ）、隔离与弹性（隔离并替换故障资源）、检查点（少回滚、低开销）。系统级机制对多种器件的故障同时有效，但受故障类型限制，比如重执行只对瞬时故障有用。
                   系统级里的<b>备卡冗余</b>
@@ -941,17 +970,56 @@ function PathSection() {
     // 默认分两段：先组件级（升 MTBF），再系统级（降 MTTR、减少备卡冗余）；段内各项不分先后，平等分摊这一段的提升
     [order, setOrder] = useState<PathOrder>("equal");
   // 只排已启用的措施；提升不足 0.05 pp 的（如现状已具备、参数不改进的机制）不画，只在图下注明
-  const path = useMemo(
-    () =>
-      priorityPath(
-        model,
-        60,
-        new Set(model.measures.filter((m) => m.enabled).map((m) => m.id)),
-        order,
-        true,
-      ),
-    [model, order],
-  );
+  const graded = !!model.topology,
+    groupOf = useCallback(
+      (id: string): MeasureGroup => {
+        const measure = model.measures.find((m) => m.id === id);
+        return measure ? measureGroupOf(measure) : "other";
+      },
+      [model],
+    );
+  const path = useMemo(() => {
+    const found = priorityPath(
+      model,
+      60,
+      new Set(model.measures.filter((m) => m.enabled).map((m) => m.id)),
+      order,
+      true,
+    );
+    if (!graded || order !== "equal") return found;
+    // 组网口径：系统级那一段里的措施按恢复方式排在一起（段内分摊值与先后无关，只是换个排列），累计值跟着重算
+    const stageIndex = (id: string) => {
+        const measure = model.measures.find((m) => m.id === id);
+        return measure ? pathStages.indexOf(pathStageOf(measure)) : 1;
+      },
+      steps = [...found.steps].sort(
+        (a, b) =>
+          stageIndex(a.id) - stageIndex(b.id) ||
+          measureGroups.indexOf(groupOf(a.id)) -
+            measureGroups.indexOf(groupOf(b.id)) ||
+          b.gain - a.gain,
+      );
+    let level = found.base;
+    return {
+      ...found,
+      steps: steps.map((step) => ({
+        ...step,
+        availability: (level += step.gain),
+      })),
+    };
+  }, [model, order, graded, groupOf]);
+  // 每种恢复方式的措施合计提升多少（分摊值相加）
+  const groupGain = useMemo(() => {
+    const totals = new Map<MeasureGroup, { gain: number; count: number }>();
+    for (const step of path.steps) {
+      const key = groupOf(step.id),
+        entry = totals.get(key) ?? { gain: 0, count: 0 };
+      entry.gain += step.gain;
+      entry.count++;
+      totals.set(key, entry);
+    }
+    return totals;
+  }, [path, groupOf]);
   // 两段各自的起止：按“组件级 → 系统级”累计，每段做完时的 MTBF、单次损失、备卡冗余和可用度
   // 每一步属于哪一段：只改检查点公共开销的措施单列“公共开销”一段
   const stageOf = useCallback(
@@ -983,7 +1051,11 @@ function PathSection() {
     reached = path.reachedAt,
     count = path.steps.length;
   if (!count) return null;
-  const shown = path.steps.filter((s) => Math.abs(s.gain) >= NEGLIGIBLE_DROP),
+  // 组网口径把系统级措施按恢复方式拆细了，单项提升小，门槛相应放低
+  const shown = path.steps.filter(
+      (s) =>
+        Math.abs(s.gain) >= (graded ? NEGLIGIBLE_DROP / 10 : NEGLIGIBLE_DROP),
+    ),
     hidden = path.steps.filter((s) => !shown.includes(s)),
     shownIn = (layer: PathStage) =>
       shown.filter((s) => stageOf(s) === layer).length,
@@ -1107,6 +1179,22 @@ function PathSection() {
               ，差的部分见页面顶部的建议。
             </>
           )}
+          {graded && (
+            <>
+              {" "}
+              系统级措施按恢复方式分开看：
+              {systemGroups
+                .filter((key) => groupGain.has(key))
+                .map((key, index) => (
+                  <Fragment key={key}>
+                    {index > 0 && "，"}
+                    {measureGroupNames[key]}{" "}
+                    <b>{points(groupGain.get(key)!.gain)}</b>
+                  </Fragment>
+                ))}
+              。
+            </>
+          )}
         </p>
       ) : (
         <p className="rw-lead">
@@ -1201,9 +1289,16 @@ function PathSection() {
             measure = measureOf(step.id);
           // 分段时，在每一段的第一项前面加一行小计
           const layer = stageOf(step),
+            group = groupOf(step.id),
             opens =
               staged &&
               (position === 0 || stageOf(shown[position - 1]) !== layer),
+            // 组网口径：系统级那一段里，每种恢复方式的第一项前面加一行小计
+            groupOpens =
+              graded &&
+              order === "equal" &&
+              layer === "system" &&
+              (opens || groupOf(shown[position - 1].id) !== group),
             segmentIndex = stages.segments.findIndex((s) => s.layer === layer),
             segment = stages.segments[segmentIndex];
           return (
@@ -1225,6 +1320,16 @@ function PathSection() {
                   </span>
                 </div>
               )}
+              {groupOpens && (
+                <div className="rw-path-row is-stage is-group" role="row">
+                  <span role="cell">
+                    <b>{measureGroupNames[group]}</b>
+                    {"　"}
+                    {groupGain.get(group)!.count} 项，合计{" "}
+                    {points(groupGain.get(group)!.gain)}
+                  </span>
+                </div>
+              )}
               <div
                 className={"rw-path-row" + (after ? " is-after" : "")}
                 role="row"
@@ -1239,7 +1344,9 @@ function PathSection() {
                       ? "组件级"
                       : layer === "overhead"
                         ? "公共开销 · " + measureCategoryNames[step.category]
-                        : "系统级 · " + measureCategoryNames[step.category]}
+                        : graded
+                          ? "系统级 · " + measureGroupNames[group]
+                          : "系统级 · " + measureCategoryNames[step.category]}
                     {measure && " · " + scopeText(model, measure)}
                   </small>
                 </span>
