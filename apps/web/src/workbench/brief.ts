@@ -705,7 +705,7 @@ function leverChart(
   return prims;
 }
 
-/** 两行百分比堆叠条：单次故障的损失花在了哪个环节，改进前后对比。 */
+/** 两行百分比堆叠条：单次故障的损失由哪些时间构成，改进前后对比。 */
 function stageBars(
   x: number,
   y: number,
@@ -1618,7 +1618,7 @@ export function buildBrief(
         spare = at(a.lo, b ? b.lo : null) >= target,
         stageLead = restStages
           .slice(0, 2)
-          .map((s) => `${percent(s.share, 0)} 在${s.name}`)
+          .map((s) => `${percent(s.share, 0)} 是${s.what}`)
           .join("、");
       add(
         spare
@@ -1924,7 +1924,7 @@ export function buildBrief(
           TOP - 0.02,
           WIDTH - 6.5,
           0.3,
-          "单次故障的损失花在哪个环节",
+          "单次故障的损失由哪些时间构成",
           12.5,
           { bold: true, color: C.ink },
         ),
@@ -1933,7 +1933,7 @@ export function buildBrief(
           TOP + 0.34,
           WIDTH - 6.5,
           0.3,
-          "按损失负荷占比；每一级成功才花掉它的耗时",
+          "按损失负荷占比；每一段是这一级恢复本身要用的时间",
           10.5,
           { color: C.muted },
         ),
@@ -1945,11 +1945,11 @@ export function buildBrief(
           WIDTH - 6.5,
           [
             {
-              head: "改进后的主要矛盾：",
+              head: "改进后剩下的损失：",
               text:
                 topAfter
-                  .map((s) => `${s.name}占 ${percent(s.share, 0)}`)
-                  .join("，") + "，继续提升要从这里下手。",
+                  .map((s) => `${s.what}占 ${percent(s.share, 0)}`)
+                  .join("，") + "，继续提升要把这几项再压小。",
             },
           ],
           12.5,

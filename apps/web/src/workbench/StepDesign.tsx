@@ -194,7 +194,7 @@ export default function StepDesign() {
     editingMeasure = model.measures.find((m) => m.id === editing),
     // 早期措施库把阶段节省写成了整段恢复时间，需要显式修正
     legacyIssues = auditLibraryMeasures(model);
-  // 推荐的组合做完之后，剩余故障损失花在了哪个环节：不达标时指出该从哪一级下手
+  // 推荐的组合做完之后，剩余故障损失是什么时间：不达标时指出该把哪一项再压小
   const residual = useMemo(() => {
     if (recommendation.kind !== "short") return [];
     const ids = new Set([
@@ -356,14 +356,21 @@ export default function StepDesign() {
                 <b>{percent(recommendation.furtherReduction, 0)}</b>。
                 {residual.length > 0 && (
                   <>
-                    这组措施做完之后，剩余故障损失主要花在{" "}
+                    这组措施已经把故障损失压下来，剩下的主要是{" "}
                     <b>
                       {residual
-                        .map((s) => `${s.name}（${percent(s.share, 0)}）`)
+                        .map(
+                          (s) =>
+                            `${s.what}（${percent(s.share, 0)}${
+                              s.top && s.top.share >= 0.5
+                                ? `，主要来自${s.top.name}`
+                                : ""
+                            }）`,
+                        )
                         .join("和")}
                     </b>
-                    ，要达标得从这{residual.length > 1 ? "两" : "一"}
-                    级的参数下手。
+                    ，要达标得把这{residual.length > 1 ? "两" : "一"}
+                    项再压小。
                   </>
                 )}
                 {recommendation.held.length > 0 && (

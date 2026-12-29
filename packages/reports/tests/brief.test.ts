@@ -186,7 +186,9 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
       "路线：当前方案到 94.4%，不加机制、调整 1 个参数可达标",
     );
     expect(brief.slides[3].title).toContain("只把“容错组网”做到头也只到");
-    expect(texts).toContain("漏检后发现占 67%，进程重调度占 17%");
+    expect(texts).toContain(
+      "漏检后才发现的等待占 67%，进程重调度本身要用的时间占 17%",
+    );
     // 设计甜点页：没到稳健目标时给出加码参数的路线
     const sweet = brief.slides.find((s) => s.title.startsWith("设计甜点"))!;
     expect(sweet.title).toBe(
@@ -239,7 +241,9 @@ describe("汇报导出：同一份页面内容输出 PPT 和网页", () => {
     // 进程重调度一直在用、参数不改进：写“保持”，不写“30% → 30%”
     expect(texts).toContain("进程重调度成功率保持 30%");
     expect(texts).not.toContain("30% → 30%");
-    expect(texts).toContain("漏检后发现占 41%，进程重调度占 31%");
+    expect(texts).toContain(
+      "漏检后才发现的等待占 41%，进程重调度本身要用的时间占 31%",
+    );
     // 设计甜点页：到稳健目标不用补措施，加码一个参数；起点和终点一位小数下相同，写到两位
     const sweet = brief.slides.find((s) => s.title.startsWith("设计甜点"))!;
     expect(sweet.title).toBe(

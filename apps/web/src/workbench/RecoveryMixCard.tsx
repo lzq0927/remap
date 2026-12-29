@@ -322,8 +322,8 @@ export default function RecoveryMixCard({
               <th>恢复方式</th>
               <th className="is-num">处理的故障占比</th>
               <th className="is-num">次数</th>
-              <th className="is-num">每次等效损失</th>
-              <th className="is-num">占故障损失</th>
+              <th className="is-num">每次还剩的损失</th>
+              <th className="is-num">剩余损失占比</th>
               {compare && <th>对应措施（经它处理的故障占比）</th>}
             </tr>
           </thead>
@@ -393,7 +393,7 @@ export default function RecoveryMixCard({
         无感恢复接住的故障不打断任务，只有切换期间的性能损失，不计入系统
         MTBF（现状 {duration(analysis.baseline.system.mtbfHours)}
         {compare && `，方案后 ${duration(analysis.design.system.mtbfHours)}`}
-        ）；亚健康降速也不打断任务，一并记在无感恢复里。一次故障的全部损失（发现故障的等待、前面各级白费的时间、回滚重算）都记在它最后恢复的那一类上。
+        ）；亚健康降速也不打断任务，一并记在无感恢复里。各类恢复措施是用来减少损失的：表里的“剩余损失”指用这种方式恢复的故障还剩下的损失（发现故障的等待、恢复本身要用的时间、回滚重算、降速期间的性能损失），不是这类措施带来的损失；一次故障剩下的损失都记在它最后恢复的那一类上。
         {compare &&
           after.compensated.rate > 0 &&
           `${shield.map((m) => m.name).join("、")}属于组件级高可用：接住的光链路故障 ${weekly(after.compensated.rate)} 算作 MTBF 的补偿，不计入故障次数，也不在上面的占比里；降速期间的性能损失（每周 ${duration(after.compensated.load * 168)}）仍计入可用度。`}

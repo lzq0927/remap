@@ -901,23 +901,34 @@ export function assess(
 export interface StageShare {
   id: "detect" | "late" | "rework" | "quiet" | RecoveryLevel;
   name: string;
+  /**
+   * 这部分损失是什么时间。恢复措施是用来减少损失的，剩下的损失不能说成“花在某类恢复上”：
+   * 它是发现故障的等待、恢复本身要用的时间、回滚重算，或被接住后降速运行的性能损失。
+   */
+  what: string;
+  /** 这部分损失里占比最大的故障，以及它占这部分的比例。 */
+  top?: { name: string; share: number };
   /** 这一环节的损失负荷（事件率 × 这一环节的期望损失时间），各环节合计等于系统损失负荷。 */
   load: number;
   share: number;
 }
 /**
- * 系统故障损失花在了哪个环节：检测、漏检后发现、恢复链各级的尝试时间、回滚重算。
- * 按损失负荷从大到小排列；用来判断剩余损失该从哪一级的参数下手。
+ * 系统故障损失由哪些时间构成：发现故障的等待、漏检后才发现的等待、恢复链各级恢复用的时间、
+ * 回滚重算、被接住后降速运行的性能损失。按损失负荷从大到小排列；用来判断剩余损失该从哪一项下手。
  */
 export function loadByStage(
   result: Assessment,
   /** 恢复各级的叫法；组网口径传 levelNamesOf(model)。 */
   levelNames: Record<RecoveryLevel, string> = recoveryLevelNames,
 ): StageShare[] {
-  const totals = new Map<StageShare["id"], number>();
-  const add = (id: StageShare["id"], value: number) =>
-    totals.set(id, (totals.get(id) ?? 0) + value);
+  const totals = new Map<StageShare["id"], number>(),
+    tops = new Map<StageShare["id"], { name: string; load: number }>();
   for (const mode of result.modules.flatMap((module) => module.modes)) {
+    const add = (id: StageShare["id"], value: number) => {
+      totals.set(id, (totals.get(id) ?? 0) + value);
+      if (value > (tops.get(id)?.load ?? 0))
+        tops.set(id, { name: mode.name, load: value });
+    };
     add("detect", mode.rate * mode.stages.detect);
     add("late", mode.rate * mode.stages.late);
     for (const level of recoveryLevels)
@@ -932,14 +943,31 @@ export function loadByStage(
       rework: "回滚重算",
       quiet: quietName,
       ...levelNames,
-    };
+    },
+    what = (id: StageShare["id"]) =>
+      id === "detect"
+        ? "发现故障前的等待"
+        : id === "late"
+          ? "漏检后才发现的等待"
+          : id === "rework"
+            ? "回滚重算"
+            : id === "quiet"
+              ? "故障被接住后降速运行的性能损失"
+              : `${levelNames[id]}本身要用的时间`;
   return [...totals]
-    .map(([id, value]) => ({
-      id,
-      name: names[id],
-      load: value,
-      share: load > 0 ? value / load : 0,
-    }))
+    .map(([id, value]) => {
+      const top = tops.get(id);
+      return {
+        id,
+        name: names[id],
+        what: what(id),
+        ...(top && value > 0
+          ? { top: { name: top.name, share: top.load / value } }
+          : {}),
+        load: value,
+        share: load > 0 ? value / load : 0,
+      };
+    })
     .filter((stage) => stage.load > 0)
     .sort((a, b) => b.load - a.load);
 }
