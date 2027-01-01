@@ -182,3 +182,15 @@
   line-height: 1.7;
   margin: 7px 0;
 }
+
+/* 手机宽度：指标卡与输入网格改为单列，长数字不再把整页撑出横向滚动。 */
+@media (max-width: 760px) {
+  .wk-metrics,
+  .wk-input-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.wk-metrics article,
+.wk-input-grid label {
+  min-width: 0;
+}

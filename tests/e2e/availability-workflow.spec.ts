@@ -36,6 +36,14 @@ for (const width of [1440, 390]) {
       },
     });
     expect(saved.ok()).toBe(true);
+    // 专家审核口径的新任务默认四部分流程；本用例走保留下来的六阶段执行记录
+    const started = await request.post(base + "/workflow/start", {
+      data: {
+        inputRevision: (await saved.json()).revision,
+        version: "legacy-six",
+      },
+    });
+    expect(started.ok()).toBe(true);
     await page.goto(`/?task=${taskId}`);
     const navigation = page.getByRole("navigation", { name: "六阶段评估流程" }),
       stages = navigation.getByRole("button");
@@ -146,6 +154,10 @@ for (const width of [1440, 390]) {
         .slice(0, 4)
         .every((step: any) => step.status === "confirmed"),
     ).toBe(true);
+    // 原有的方案收益、框图与敏感性页签收在结果页末尾的折叠节里
+    await page
+      .getByText("补充查看原有方案收益、贡献与敏感性", { exact: true })
+      .click();
     await page.getByRole("tab", { name: "可靠性框图", exact: true }).click();
     const diagram = page.locator(
       ".workspace-result-panel:not([hidden]) .reliability-block-view",
@@ -171,7 +183,8 @@ for (const width of [1440, 390]) {
     ).text();
     expect(html).toContain("可靠性框图与对象改善");
     expect(html).toContain("源 FIT");
-    expect(html).not.toMatch(/正确有效产出|正确产出/);
+    // 审核口径不沿用 V4 的“正确有效产出”指标名；机制说明里“正确产出”是普通说法，不在此列
+    expect(html).not.toMatch(/正确有效产出/);
     // A later measure edit retains the first three confirmations even after delivery.
     await stages.nth(3).click();
     await page

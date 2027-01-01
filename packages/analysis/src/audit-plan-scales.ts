@@ -84,6 +84,8 @@ export function auditPlanScales(
     sourceInputHash: source.inputHash,
     request: structuredClone(source.input),
     selection: source.result.selection,
+    // Same frozen catalog as the source run, so per-scale plans render architecture and atlas panels.
+    events: structuredClone(source.result.events),
     architectureDiagnosis:
       source.result.architectureDiagnosis ??
       auditArchitectureDiagnosis({ ...source.result, request: source.input }),

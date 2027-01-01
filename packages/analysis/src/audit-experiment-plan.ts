@@ -689,6 +689,8 @@ function guidedExperimentPlan(
     sourceInputHash: source.inputHash,
     request,
     allocations,
+    // Reports read the frozen fault catalog from the result; a plan keeps the source run's events unchanged.
+    events: structuredClone(source.result.events),
     architectureDiagnosis,
     topologyDecision:
       source.result.topologyDecision ??
