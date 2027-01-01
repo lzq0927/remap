@@ -63,7 +63,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 默认按可达水平分配：预算按第 3 步方案做到的损失占比分，各模块占预算的比例相同；
   // 默认方案达标且有余量，所以各模块都只占用预算的同一比例（约 70%）
   await expect(
-    page.getByRole("radio", { name: /按可达水平分配/ }),
+    page.getByRole("radio", { name: /按方案可达水平反推/ }),
   ).toBeChecked();
   // 分配方法、公式和单独指定目标的模块折叠着，点开才展开
   await expect(page.getByRole("region", { name: "分配依据" })).toHaveCount(0);
@@ -94,7 +94,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(page.getByRole("region", { name: "分配依据" })).toContainText(
     "wᵢ = ρᵢ / Σⱼ ρⱼ",
   );
-  await page.getByRole("radio", { name: /按可达水平分配/ }).check();
+  await page.getByRole("radio", { name: /按方案可达水平反推/ }).check();
   await expect(optical).toContainText("0.21 h");
   // 架构图的目标视图只标目标和预算，不带现状
   await expect(
@@ -235,7 +235,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 组合收益：两段内各项不分先后，平等分摊这一段的提升；小字写对哪些对象、故障模式生效
   const path = page.getByRole("region", { name: "组合收益路径" });
   await expect(path).toContainText(
-    "系统级高可用机制 6 项，单次等效损失改进到 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
+    "系统级高可用机制 7 项，单次等效损失改进到 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
   );
   await expect(path).not.toContainText("漏检静默故障定期校验");
   await expect(path.getByRole("row", { name: /^5 容错组网/ })).toContainText(
@@ -247,7 +247,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   const focusDefault = page.getByRole("region", { name: "重点措施结论" });
   await expect(focusDefault).toContainText("这组措施可达 95.98%");
   await expect(focusDefault).toContainText(
-    "按稳健目标（目标之上留 1.00 pp 余量）逐项去掉重新评估：9 项必须做，其中 5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量；其余 3 项去掉后几乎不变",
+    "按稳健目标（目标之上留 1.00 pp 余量）逐项去掉重新评估：9 项必须做，其中 5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量；其余 2 项去掉后几乎不变，“进程重调度”的参数与现状相同、不产生收益",
   );
   await expect(focusDefault).toContainText("只做必须做的这 9 项可到 95.96%");
   for (const [rank, name, must] of [
@@ -322,10 +322,10 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(tune.getByRole("listitem")).toHaveCount(1);
   await expect(tune).toContainText("静默故障在线检测 · 检出率：80% → 90.5%");
   await expect(advice).toContainText("进程重调度标了“参数不改进”，不动");
-  // 不达标时没有余量：去掉后可用度会下降的 9 项都必须做，其余 3 项去掉后几乎不变
+  // 不达标时没有余量：去掉后可用度会下降的 9 项都必须做，其余 2 项去掉后几乎不变，另有 1 项参数与现状相同
   await expect(focusDefault).toContainText("这组措施只能到 94.39%");
   await expect(focusDefault).toContainText(
-    "9 项必须做，去掉其中任何一项差距都会拉大；其余 3 项去掉后几乎不变",
+    "9 项必须做，去掉其中任何一项差距都会拉大；其余 2 项去掉后几乎不变，“进程重调度”的参数与现状相同、不产生收益",
   );
   await expect(focusDefault).toContainText("只做必须做的这 9 项可到 94.38%");
   await expect(
@@ -384,10 +384,10 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(focusDefault).toContainText("单次等效损失改进到 68 秒");
   await expect(focusDefault).not.toContainText("7.2 分钟");
   await expect(path).toContainText(
-    "从现状 59.82% 出发，分 2 段做：组件级高可用 4 项，MTBF 17 分钟 → 51 分钟，可用度 +15.95 pp 到 75.77%",
+    "从现状 59.82% 出发，分 2 段做：组件级高可用 5 项，MTBF 17 分钟 → 51 分钟，可用度 +15.95 pp 到 75.77%",
   );
   await expect(path).toContainText(
-    "系统级高可用机制 6 项，单次等效损失改进到 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
+    "系统级高可用机制 7 项，单次等效损失改进到 68 秒，备卡冗余 13.00% → 1.80%，可用度 +20.21 pp 到 95.98%",
   );
   await expect(path).toContainText("第一段 · 组件级高可用（升 MTBF）");
   await expect(path).toContainText(
@@ -447,7 +447,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   await expect(focus).toContainText("这组措施可达 95.98%");
   // 改回计划值之后仍是达标的结论：对照稳健目标，9 项必须做
   await expect(focus).toContainText(
-    "按稳健目标（目标之上留 1.00 pp 余量）逐项去掉重新评估：9 项必须做，其中 5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量；其余 3 项去掉后几乎不变",
+    "按稳健目标（目标之上留 1.00 pp 余量）逐项去掉重新评估：9 项必须做，其中 5 项去掉后跌破目标，4 项去掉后虽然达标、但留不足稳健余量；其余 2 项去掉后几乎不变，“进程重调度”的参数与现状相同、不产生收益",
   );
   await expect(focus.getByRole("row", { name: /^1 容错组网/ })).toContainText(
     "至少兑现 91%",
@@ -589,7 +589,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   const windows = page.getByRole("region", { name: "窗口可用度分布" });
   await expect(windows).toContainText("要求不低于 80%");
   await expect(windows).toContainText("未达到（长尾）");
-  await expect(windows).toContainText("主体左边界以外的长尾");
+  await expect(windows).toContainText("左侧长尾（合成一根）");
   await expect(
     page.getByRole("region", { name: "各模块预算核验" }),
   ).not.toContainText("超出");
