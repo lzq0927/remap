@@ -13,14 +13,28 @@ import {
   measureLayerNames,
   measureLayers,
   measureScaleStudy,
+  methodNotes,
+  originKindNames,
+  originKindNotes,
   pathStageOf,
+  provenance,
   priorityPath,
   type Analysis,
   type CoreModel,
   type VerificationResult,
 } from "../../../../packages/core/src/index";
 import { measureCurveSvg } from "./measure-curve";
-import { buildBrief } from "./brief";
+import {
+  buildBrief,
+  changePoints,
+  citedReferences,
+  referenceLocator,
+  referenceStatus,
+  scaleText,
+  sourceCountsText,
+  sourceGroups,
+  uncertaintyText,
+} from "./brief";
 import { briefBody, briefScript, briefStyles } from "./brief-html";
 import { effectText, ladderText } from "./helpers";
 import {
@@ -30,9 +44,9 @@ import {
   frequency,
   hours,
   percent,
+  percentAgainst,
   points,
   saveFile,
-  scale,
   times,
 } from "./format";
 
@@ -113,18 +127,38 @@ export function buildReport(
       }
       return parts.join("；");
     })(),
-    curve = [...scenario.targetCurve].sort((a, b) => a.cards - b.cards);
+    curve = [...scenario.targetCurve].sort((a, b) => a.cards - b.cards),
+    // 逐措施的规模曲线：参考规模下单独启用看不出增益（两位小数下是 0.00 pp）的不画，只列出名字
+    visible = (m: (typeof study.measures)[number]) =>
+      Math.abs(m.points.at(-1)!.gainPp) >= 0.005,
+    shownMeasures = study.measures.filter(visible),
+    quietMeasures = study.measures.filter((m) => !visible(m)),
+    studyScale = scaleText(study.mtbfOnly.cards),
+    // 附录：数据来源、口径与参考资料
+    sourceRows = provenance(model),
+    sources = sourceGroups(model, sourceRows),
+    cited = citedReferences(model, sourceRows),
+    // 参考资料按清单顺序编号，正文里用 [n] 指过去
+    refMark = (ids: readonly string[]) => {
+      const marks = ids
+        .map((id) => cited.list.findIndex((ref) => ref.id === id) + 1)
+        .filter((n) => n > 0);
+      return marks.length ? ` [${marks.join("][")}]` : "";
+    },
+    uncertainty = verification?.uncertainty
+      ? uncertaintyText(verification.uncertainty)
+      : null;
   const usage = (value: number) =>
     value <= 1 ? "占用 " + percent(value, 0) : "超预算 " + times(value);
   const verdict = invalidRecovery
     ? "旧验证结论已撤回：恢复阶段节省误写为整段恢复时长，需显式修正并重新验证。"
     : !verification
-      ? "尚未对当前参数运行独立验证。"
+      ? "尚未对当前参数运行仿真验证。"
       : verification.verdict === "pass"
-        ? "独立仿真验证通过。"
+        ? "仿真验证通过。"
         : verification.verdict === "warn"
-          ? "独立仿真数值达标，仍有待确认项。"
-          : "独立仿真验证未通过。";
+          ? "仿真数值达标，仍有待确认项。"
+          : "仿真验证未通过。";
   const advice = invalidRecovery
     ? "以下数值仅作旧参数审计，不作为目标达成证据。"
     : recommendation.kind === "met"
@@ -146,10 +180,10 @@ export function buildReport(
     curve
       .map(
         (point) =>
-          `${scale(point.cards)} ${percent(point.target)}（每万卡损失负荷 ${(loadPerTenThousand(point) * 1000).toFixed(2)}‰）`,
+          `${scaleText(point.cards)} ${percent(point.target)}（每万卡损失负荷 ${(loadPerTenThousand(point) * 1000).toFixed(2)}‰）`,
       )
       .join("；"),
-  )}。当前规模 ${escape(scale(scenario.cards))} 的目标为 ${percent(scenario.target)}。</p>`;
+  )}。当前规模 ${escape(scaleText(scenario.cards))} 的目标为 ${percent(scenario.target)}。</p>`;
 
   // 报告开头是图文汇报页（与导出的 PPT 同一份内容），后面是全部明细表
   const brief = buildBrief(title, model, analysis, verification);
@@ -164,12 +198,14 @@ table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}th,td{p
 th{color:#475467;font-weight:600;background:#f8f9fb}td:not(:first-child){font-variant-numeric:tabular-nums}
 .kpis{display:flex;gap:16px;margin:20px 0}.kpis div{flex:1;padding:14px 16px;border:1px solid #e4e7ec;border-radius:10px}
 .kpis strong{display:block;font-size:26px}.formula{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f8f9fb;padding:8px 12px;border-radius:6px;margin:8px 0}
+.appendix{font-size:13px;line-height:1.6;color:#344054}.appendix h2{font-size:15px;margin:28px 0 6px}.appendix table{font-size:12px}.appendix td{padding:5px 8px}
+.refs{padding-left:26px;margin:8px 0}.refs li{margin:6px 0;overflow-wrap:anywhere}.refs small{color:#667085}.refs a{color:#1d5fd0}.refs code{font-size:12px}
 @media print{body{margin:0}}
 </style></head><body>
 ${briefBody(brief)}
 <div class="detail">
 <h1>${escape(title)}</h1>
-<p class="muted">可用度设计报告 · ${escape(new Date().toLocaleString("zh-CN"))} · ${escape(scale(scenario.cards))} · 窗口 ${scenario.hours} 小时 · 目标 ${percent(scenario.target)}</p>
+<p class="muted">可用度设计报告 · ${escape(new Date().toLocaleString("zh-CN"))} · ${escape(scaleText(scenario.cards))} · 窗口 ${scenario.hours} 小时 · 目标 ${percent(scenario.target)}</p>
 <div class="kpis">
 <div><small>现状</small><strong>${percent(baseline.system.availability)}</strong><small>距目标 ${points(baseline.system.availability - scenario.target)}</small></div>
 <div><small>设计后（解析）</small><strong>${percent(design.system.availability)}</strong><small>距目标 ${points(design.system.availability - scenario.target)}</small></div>
@@ -181,9 +217,9 @@ ${briefBody(brief)}
 <h2>1　目标分配（${escape(method.name)}）</h2>
 ${
   model.requirements
-    ? `<p>已知现状是域级独立评估输入，不能将网络63%与非网络60%同时当作整系统60%。保持FIT、检出率与48小时漏检分支不变，未知中断恢复段按域级约束反求；部件拆分依赖故障库先验，尚不是实测标定。</p>${table(
+    ? `<p>已知现状是按责任域分别评估的输入，各域的现状不能同时当作整系统的现状。保持 FIT、检出率与漏检分支不变，未知的中断恢复段按域级约束反求；部件拆分依赖故障库先验，尚不是实测标定。</p>${table(
         [
-          "独立评估范围",
+          "单独评估的范围",
           "参考规模已知现状",
           "参考规模固定目标",
           "当前规模现状",
@@ -193,20 +229,24 @@ ${
           d.name,
           d.baselineAvailability === null
             ? "由模型评估"
-            : percent(d.baselineAvailability, 5),
+            : percent(d.baselineAvailability),
           d.targetAvailability === null
             ? "剩余预算分配"
-            : percent(d.targetAvailability, 5),
-          percent(d.baseline.availability, 5),
-          percent(d.design.availability, 5),
+            : percent(d.targetAvailability),
+          d.targetAvailability === null
+            ? percent(d.baseline.availability)
+            : percentAgainst(d.baseline.availability, d.targetAvailability),
+          d.targetAvailability === null
+            ? percent(d.design.availability)
+            : percentAgainst(d.design.availability, d.targetAvailability),
         ]),
-      )}<p>先冻结网络与供电预算，再分配剩余负荷。规模目标：A*(N)=(1−o)/(1+ρ*×N/Nref)，ρ*=(1−o)/Aref−1。参考规模${model.requirements.referenceCards}卡，Aref=${percent(model.requirements.systemTarget)}，固定公共开销预算o=${percent(model.requirements.overheadBudget, 5)}。不重复放大器件数量或代际倍率。</p>`
+      )}<p>先冻结网络与供电预算，再分配剩余负荷。规模目标：A*(N) = (1 − o) / (1 + ρ* × N / Nref)，ρ* = (1 − o) / Aref − 1。参考规模 ${escape(scaleText(model.requirements.referenceCards))}，Aref = ${percent(model.requirements.systemTarget)}，固定公共开销预算 o = ${percent(model.requirements.overheadBudget)}。不重复放大器件数量或代际倍率。</p>`
     : scaleParagraph
 }
 <p><strong>两级分配。</strong>${
     pinned.length
-      ? `单次故障影响大的模块先单独指定目标：${escape(pinned.map((m) => `${m.name} ${percent(m.availability)}`).join("、"))}；其余损失负荷按${escape(method.name)}分给其他模块。`
-      : `没有单独指定目标的模块，全部损失负荷按${escape(method.name)}分配。`
+      ? `单次故障影响大的模块先单独指定目标：${escape(pinned.map((m) => `${m.name} ${percent(m.availability)}`).join("、"))}；其余损失负荷用“${escape(method.name)}”分给其他模块。`
+      : `没有单独指定目标的模块，全部损失负荷用“${escape(method.name)}”分配。`
   }窗口允许的总损失 ${hours(allocation.lossHours)}，其中${design.system.reserve > 0 && !model.requirements ? `备卡冗余（按方案 ${percent(design.system.reserve)}）与公共开销` : "公共开销"} ${hours(allocation.overheadLossHours)}，可分给各模块 ${hours(allocation.failureLossHours)}。系统允许的损失负荷 ρ* = ${allocation.load.toFixed(4)}。</p>
 <div class="formula">A = (1 − 备卡冗余) × (1 − 公共开销) / (1 + ρ)，ρ = Σ λᵢ·MTTRᵢ；ρᵢ* = wᵢ·(ρ* − 已指定)，${escape(method.formula)}</div>
 ${method.reasoning.map((line) => `<p>· ${escape(line)}</p>`).join("")}
@@ -234,7 +274,7 @@ ${table(
 ${table(
   [
     "差距排序 / 部件",
-    "连续运行次/周",
+    "故障频次（连续运行）",
     "现状周损失",
     "目标周损失",
     "超预算",
@@ -247,7 +287,7 @@ ${table(
         d = design.modules.find((m) => m.id === g.id)!;
       return [
         `${i + 1}. ${b.name}`,
-        count(b.rate * 168, 4),
+        frequency(b.rate * 168),
         hours((b.lossHours * 168) / scenario.hours),
         hours((g.budgetHours * 168) / scenario.hours),
         hours(((g.lossHours - g.budgetHours) * 168) / scenario.hours),
@@ -331,8 +371,8 @@ ${table(
       layerText(m.category),
       m.effects.map(effectText).join("；") +
         (m.applicability < 1 ? `（适用 ${percent(m.applicability, 0)}）` : ""),
-      points(c.shapley),
-      points(c.standalone),
+      changePoints(c.shapley),
+      changePoints(c.standalone),
       evidenceStateNames[m.evidence],
       m.rationale,
     ];
@@ -365,35 +405,40 @@ ${table(
       index + 1,
       step.name,
       layerText(step.category),
-      points(step.gain),
+      changePoints(step.gain),
       percent(step.availability),
       step.enabled ? "已启用" : "未启用",
     ]),
 )}
-<h3>五规模与逐措施收益</h3><p>${escape(study.basis)} 曲线按50万卡单项提升排序；不以Shapley代替单项曲线。组合Shapley的基准是未启用候选改进的冻结现状。</p>
-<p>仅启用已选${study.mtbfOnly.ids.length}项降FIT措施、全部MTTR候选关闭：50万卡可用度${percent(study.mtbfOnly.baseline)} → ${percent(study.mtbfOnly.availability)}，整系统净减损${hours(study.mtbfOnly.savedHours)}/周。</p>
+<h3>五规模与逐措施收益</h3><p>${escape(study.basis)} 曲线按 ${escape(studyScale)}下的单项提升排序；不以 Shapley 代替单项曲线。组合 Shapley 的基准是未启用候选改进的冻结现状。</p>
+<p>仅启用已选 ${study.mtbfOnly.ids.length} 项降 FIT 措施、全部 MTTR 候选关闭：${escape(studyScale)}可用度 ${percent(study.mtbfOnly.baseline)} → ${percent(study.mtbfOnly.availability)}，整系统净减损 ${hours(study.mtbfOnly.savedHours)}/周。</p>
 ${table(
   ["规模", "目标", "周损失预算", "现状", "组合", "组合周损失"],
   study.rows.map((r) => [
-    scale(r.cards),
-    percent(r.target, 4),
+    scaleText(r.cards),
+    percent(r.target),
     hours(r.targetLossHours),
-    percent(r.baseline, 4),
-    percent(r.combination, 4),
+    percentAgainst(r.baseline, r.target),
+    percentAgainst(r.combination, r.target),
     hours(r.combinationLossHours),
   ]),
 )}
-${study.measures
+${
+  quietMeasures.length
+    ? `<p class="muted">下面只画单项增益看得出来的 ${shownMeasures.length} 项措施（共 ${study.measures.length} 项）。另外 ${quietMeasures.length} 项在${escape(studyScale)}下单独启用的增益不到 0.01 pp，没有画曲线：${escape(quietMeasures.map((m) => m.name).join("、"))}。</p>`
+    : ""
+}
+${shownMeasures
   .map(
     (m, i) =>
-      `<article><h3>${i + 1}. ${escape(m.name)} · ${m.direction === "mtbf" ? "提升MTBF" : "降低MTTR"}</h3><p>50万卡单项增益 ${points(m.points.at(-1)!.gainPp / 100)}，整系统净减损 ${hours(m.points.at(-1)!.savedHours)}。${m.points.at(-1)!.fixedExposureSavedHours !== null ? `按现状恢复链及运行暴露避免的部件损失${hours(m.points.at(-1)!.fixedExposureSavedHours!)}/周。` : ""}${m.mtbfOnlyShapleyPp !== null ? `MTBF组Shapley ${m.mtbfOnlyShapleyPp.toFixed(4)}pp（所有MTTR候选关闭）。` : ""}</p><div class="curves">${measureCurveSvg(m)}</div><details><summary>准确数值</summary>${table(
-        ["规模", "目标", "现状", "仅优化该项", "增益pp", "周损失", "周减损"],
+      `<article><h3>${i + 1}. ${escape(m.name)} · ${m.direction === "mtbf" ? "提升 MTBF" : "降低 MTTR"}</h3><p>${escape(studyScale)}单项增益 ${points(m.points.at(-1)!.gainPp / 100)}，整系统净减损 ${hours(m.points.at(-1)!.savedHours)}/周。${m.points.at(-1)!.fixedExposureSavedHours !== null ? `按现状恢复链及运行暴露避免的部件损失 ${hours(m.points.at(-1)!.fixedExposureSavedHours!)}/周。` : ""}${m.mtbfOnlyShapleyPp !== null ? `MTBF 组 Shapley ${changePoints(m.mtbfOnlyShapleyPp / 100)}（所有 MTTR 候选关闭）。` : ""}</p><div class="curves">${measureCurveSvg(m)}</div><details><summary>准确数值</summary>${table(
+        ["规模", "目标", "现状", "仅优化该项", "增益", "周损失", "周减损"],
         m.points.map((p) => [
-          scale(p.cards),
-          percent(p.target, 4),
-          percent(p.baseline, 4),
-          percent(p.availability, 4),
-          p.gainPp.toFixed(4),
+          scaleText(p.cards),
+          percent(p.target),
+          percentAgainst(p.baseline, p.target),
+          percentAgainst(p.availability, p.target),
+          changePoints(p.gainPp / 100),
           hours(p.lossHours),
           hours(p.savedHours),
         ]),
@@ -415,10 +460,10 @@ ${
           "结论",
         ],
         verification.scales.map((s) => [
-          scale(s.cards),
-          percent(s.target, 4),
-          percent(s.mean, 4),
-          `${percent(s.interval[0], 4)}–${percent(s.interval[1], 4)}`,
+          scaleText(s.cards),
+          percent(s.target),
+          percentAgainst(s.mean, s.target),
+          `${percentAgainst(s.interval[0], s.target)}–${percentAgainst(s.interval[1], s.target)}`,
           hours(s.weeklyLossHours),
           percent(s.passRatio, 1),
           s.met ? "通过" : "未通过",
@@ -429,13 +474,13 @@ ${
 ${
   verification?.domains
     ? table(
-        ["规模", "独立范围", "目标", "仿真均值", "区间下限", "结论"],
+        ["规模", "单独评估的范围", "目标", "仿真均值", "区间下限", "结论"],
         verification.domains.map((d) => [
-          scale(d.cards),
+          scaleText(d.cards),
           d.name,
-          percent(d.target, 5),
-          percent(d.mean, 5),
-          percent(d.interval[0], 5),
+          percent(d.target),
+          percentAgainst(d.mean, d.target),
+          percentAgainst(d.interval[0], d.target),
           d.met ? "通过" : "未通过",
         ]),
       )
@@ -443,7 +488,12 @@ ${
 }
 ${
   verification
-    ? `<p>${count(verification.trials)} 个仿真窗口，随机种子 ${verification.seed}，${escape(new Date(verification.createdAt).toLocaleString("zh-CN"))}。达到目标的窗口占 ${percent(verification.design.passRatio, 1)}；第 5 百分位窗口 ${percent(verification.design.p05)}。</p>
+    ? `<p>${count(verification.trials)} 个仿真窗口，随机种子 ${verification.seed}，${escape(new Date(verification.createdAt).toLocaleString("zh-CN"))}。达到目标的窗口占 ${percent(verification.design.passRatio, 1)}${verification.design.passInterval ? `（95% 置信区间 ${percent(verification.design.passInterval[0], 1)}–${percent(verification.design.passInterval[1], 1)}，Wilson 区间）` : ""}，要求不低于 ${percent(scenario.passRatio, 0)}；第 5 百分位窗口 ${percent(verification.design.p05)}。</p>
+${
+  uncertainty
+    ? `<p><strong>输入不准时结论还成立吗。</strong>${escape(uncertainty.summary)}影响最大的输入：${escape(uncertainty.drivers.join("；"))}。浮动范围是按来源类型约定的，不是统计出来的。</p>`
+    : ""
+}
 ${table(
   ["判定", "结果", "说明"],
   verification.checks.map((c) => [
@@ -466,9 +516,56 @@ ${table(
         : "超出",
   ]),
 )}`
-    : "<p>尚未对当前参数运行独立验证，以上“设计后”结果仅为解析评估。</p>"
+    : "<p>尚未对当前参数运行仿真验证，以上“设计后”结果仅为解析评估。</p>"
 }
-<p class="muted">说明：置信区间只反映随机抽样误差，不包含故障率与恢复参数本身的不确定性。标为“设计假设”或“已立项待验证”的措施，其参数需由工程实测确认。</p>
+<p class="muted">说明：仿真校核的是公式有没有算错和窗口之间的波动（verification）；模型与现网是否相符（validation）要靠实测数据，目前还没有做。置信区间只反映随机抽样误差，不包含故障率与恢复参数本身的不确定性。标为“设计假设”或“已立项待验证”的措施，其参数需由工程实测确认。</p>
+
+<section class="appendix">
+<h2>附录 A　数据来源与假设</h2>
+<p>${escape(sourceCountsText(sourceRows))}。${Object.entries(originKindNames)
+    .map(
+      ([kind, name]) =>
+        `${escape(name)}：${escape(originKindNotes[kind as keyof typeof originKindNotes])}`,
+    )
+    .join("；")}。</p>
+${
+  sources.length
+    ? `<p>下表列出其中出处为反推、假设或没有登记的输入，以及登记出处之后改过取值的，共 ${count(sources.reduce((sum, g) => sum + g.inputs, 0))} 项；参数、取值和出处都相同的并成一行。每一项输入的完整清单在工具的“基础库配置 → 数据来源”里。</p>
+${table(
+  ["属于谁", "参数", "取值", "来源类型", "说明"],
+  sources.map((g) => [
+    g.subject,
+    g.field,
+    g.value,
+    g.kindName,
+    (g.changed ? g.changed + "；" : "") + g.note + refMark(g.refs),
+  ]),
+)}`
+    : "<p>没有出处为反推、假设或未登记的输入。每一项输入的完整清单在工具的“基础库配置 → 数据来源”里。</p>"
+}
+<h2>附录 B　口径与方法</h2>
+${methodNotes
+  .map(
+    (note) =>
+      `<p><strong>${escape(note.title)}。</strong>${escape(note.text)}${escape(refMark(note.refs))}</p>`,
+  )
+  .join("")}
+<h2>附录 C　参考资料</h2>
+<p>只列本报告实际引用到的：各项输入的出处、所用组网和上面“口径与方法”引用的资料。公开资料只用来说明结构或方法，不代表相应厂商的实测失效率。</p>
+<ol class="refs">${cited.list
+    .map((ref) => {
+      const locator = referenceLocator(ref);
+      return `<li>${escape(ref.title)}。${escape(ref.by)}${ref.year && !ref.by.includes(String(ref.year)) ? "，" + ref.year : ""}。${
+        ref.url
+          ? `<a href="${escape(ref.url)}">${escape(ref.url)}</a>`
+          : locator
+            ? `<code>${escape(locator)}</code>`
+            : ""
+      }<br><small>用途：${escape(ref.use)}。${escape(referenceStatus(ref))}。</small></li>`;
+    })
+    .join("")}</ol>
+${cited.missing.length ? `<p>引用了但目录里查不到的资料标识：${escape(cited.missing.join("、"))}。</p>` : ""}
+</section>
 </div>${briefScript}</body></html>`;
 }
 

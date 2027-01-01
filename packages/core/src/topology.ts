@@ -1,6 +1,7 @@
 import {
   type CoreModel,
   type CountBasis,
+  type OriginKind,
   type Topology,
   type TopologyConnection,
   type TopologyPart,
@@ -33,6 +34,15 @@ export interface TopologyPreset extends Topology {
   summary: string;
   /** 数据出处，以及哪些是假设或反推。 */
   source: string;
+  /** 给定或核对的日期。 */
+  date?: string;
+  /** 参考资料的标识（见 references）。 */
+  refs?: string[];
+  /**
+   * 各行的出处类别：键是 shape（集群构成）、part:<行>、link:<行>。
+   * 没写的行按这种组网属于哪一类算（给定组网是用户给定，业界和未来方向是公开资料）。
+   */
+  kinds?: Record<string, OriginKind>;
 }
 
 const part = (
@@ -136,6 +146,8 @@ export const topologyPresets: readonly TopologyPreset[] = [
       "每个 pod 72 卡（64 + 8 备份），16 个 pod 组成 1152 卡的超节点；万卡档 9 个超节点（10368 卡），50 万卡档 450 个（518400 卡）。",
     source:
       "用户 2026-12-28 给定：pod 72 卡（64 + 8 备份），超节点 16 个 pod 共 1152 卡，50 万卡档 518400 卡（合 450 个超节点），加上换路重传、降 lane 后万卡 MTBF 约 30 小时。用户 2026-12-29 补充：全光互联，没有电互联层。光链路条数用户没有给：按每超节点 2560 条（折合每卡 2.22 条）计，这样现状 MTBF 是消除光链路问题后的一半；属反推，待用内部数据替换。备份卡按在位计入故障率，不计入可用度损失。",
+    date: "2026-12-29",
+    kinds: { "link:l1": "derived", "link:uplink": "derived" },
     note: "",
   },
   {
@@ -183,6 +195,8 @@ export const topologyPresets: readonly TopologyPreset[] = [
       "每个 pod 16 卡（4 个刀片），22 个 pod 组成 352 卡的超节点；万卡档 30 个超节点（10560 卡），50 万卡档 1500 个（528000 卡）。",
     source:
       "用户 2026-12-28 给定：pod 16 卡（4 个刀片），超节点 352 卡，万卡 30 个超节点，50 万卡 1500 个即 528000 卡；没有链路重传、降 lane 等机制，万卡 MTBF 10 小时左右。用户 2026-12-29 补充：全光互联。光链路条数用户没有给：按每超节点 1264 条（折合每卡 3.59 条）计，是在“万卡 MTBF 10 小时左右”和“弹性恢复约占 70%”之间折中反推的（此时现状万卡 MTBF 约 11 小时）；待用内部数据替换。",
+    date: "2026-12-29",
+    kinds: { "link:l1": "derived", "link:uplink": "derived" },
     note: "",
   },
   {
@@ -230,6 +244,13 @@ export const topologyPresets: readonly TopologyPreset[] = [
       "352 卡超节点的一半：每个 pod 16 卡（4 个刀片），11 个 pod 组成 176 卡的超节点；万卡档 60 个超节点（10560 卡）。",
     source:
       "用户 2026-12-29 给定：176 卡超节点，全光互联。其余都是假设：pod 和刀片的构成、光链路条数、没有冗余保护都照 352 卡超节点（按它的一半）填，待用内部数据替换。",
+    date: "2026-12-29",
+    kinds: {
+      "part:blade": "assumed",
+      "part:card": "assumed",
+      "link:l1": "assumed",
+      "link:uplink": "assumed",
+    },
     note: "",
   },
   {
@@ -257,13 +278,19 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "每刀片 32 个 800G 光口，2 个平面；共 8 个超平面",
       ),
       part("io-blade", "IO 转换刀片", "pod", 2, "参数面出柜，每刀片 8 个网卡"),
-      part("l2-cabinet", "互联柜", "supernode", 4),
+      part(
+        "l2-cabinet",
+        "互联柜",
+        "supernode",
+        4,
+        "产品规格写 16 个计算柜配 4 个互联柜；华为云文档的组网说明写 2 个，两处公开资料不一致",
+      ),
       part(
         "l2-switch",
         "L2 互联设备",
         "supernode",
         16,
-        "每个平面 2 台，每台 128 个 800G 口",
+        "每个平面 2 台；2048 条 L1 出柜链路 ÷ 每台 128 口 = 16 台",
       ),
       part("optic", "L2 光口", "supernode", 4096, "L2 光链路两端各一个"),
       part(
@@ -271,7 +298,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "参数面 Leaf",
         "supernode",
         4,
-        "64 个下行口 + 64 个上行口，不收敛；按 256 个出柜口折算",
+        "按 256 个出柜口、每台 64 下行 + 64 上行折算；公开文档只写了 Leaf-Spine 1:1 不收敛，端口划分取自参考模型",
       ),
     ],
     connections: [
@@ -321,13 +348,21 @@ export const topologyPresets: readonly TopologyPreset[] = [
     summary:
       "每个计算柜 64 卡（8 个节点 × 8 卡），16 个计算柜加 4 个互联柜组成 1024 卡的超节点；万卡档 10 个超节点（10240 卡）。",
     source:
-      "取自参考仓库 aidc 的 Atlas 950 组网模型：部件数量、L1 / L2 两层结构、每柜 128 条出柜光链路、2+2 保护、参数面 bond。Hi-ONE 按用户给定的“与 NPU 1:1”加上。厂商公开资料说整套超节点最大 8192 卡（128 个计算柜 + 32 个互联柜），这里按 1024 卡一个单元算。",
+      "取自参考仓库 aidc 的 Atlas 950 组网模型，并与厂商公开资料核对过：每柜 64 卡、16 个计算柜组成 1024 卡超节点、柜内全电互连、柜间全光互联、每柜 4 个互联刀片共 128 个 800G 出柜口分 8 个平面、2+2 光路保护、降 lane 不断链、参数面端口 bond。Hi-ONE 按用户给定的“与 NPU 1:1”加上。厂商在 2025 年发布会上说满配是 8192 卡（128 个计算柜 + 32 个互联柜），现行产品规格和云文档写的是单个超节点最多 1024 卡，这里按 1024 卡一个单元算。",
+    date: "2027-01-01",
+    refs: [
+      "huawei-atlas950-spec",
+      "huawei-a5-topology",
+      "huawei-a5-fault",
+      "huawei-hc2025-keynote",
+    ],
+    kinds: { "part:hi-one": "given", "part:leaf": "assumed" },
     note: "",
   },
   {
     family: "industry",
     preset: "nvl72",
-    name: "NVIDIA NVL72 · 576 卡 SU · 两层胖树",
+    name: "NVIDIA GB200 NVL72 · 576 卡 SU · 三层胖树",
     podName: "机柜",
     cardsPerPod: 72,
     spareCardsPerPod: 0,
@@ -336,12 +371,26 @@ export const topologyPresets: readonly TopologyPreset[] = [
     supernodes: 16,
     supernodesPerTier: 16,
     layers:
-      "柜内 1 层铜缆交换（scale-up 只到 72 卡）；柜外两层胖树（scale-out）",
+      "柜内 1 层铜缆交换（scale-up 只到 72 卡）；柜外胖树（scale-out）：一个 SU 内两层，多个 SU 之间再加一层 Core，共三层",
     parts: [
       part("tray", "计算托盘", "pod", 18, "每托盘 4 张 GPU"),
       part("card", "GPU", "pod", 72),
       part("nvswitch", "NVLink 交换芯片", "pod", 18, "9 个交换托盘 × 2 颗"),
-      part("leaf", "Leaf 交换机", "supernode", 8, "按 144 口、一半下行折算"),
+      part(
+        "leaf",
+        "Leaf 交换机",
+        "supernode",
+        32,
+        "64 口交换机；每 SU 分 4 组，每组 8 台 Leaf",
+      ),
+      part("spine", "Spine 交换机", "supernode", 24, "每组 6 台"),
+      part(
+        "core",
+        "Core 交换机",
+        "supernode",
+        9,
+        "16 个 SU 共 144 台，折合每 SU 9 台",
+      ),
     ],
     connections: [
       link(
@@ -368,18 +417,33 @@ export const topologyPresets: readonly TopologyPreset[] = [
       link(
         "spine",
         "scale-out · Leaf 到 Spine",
-        "cluster",
+        "supernode",
         "optical",
-        "两层胖树，不收敛，多路径",
+        "SU 内胖树，不收敛，多路径",
         "supernode",
         576,
         true,
+        "按不收敛折算：32 台 Leaf × 18 条上行",
+      ),
+      link(
+        "core",
+        "scale-out · Spine 到 Core",
+        "cluster",
+        "optical",
+        "SU 之间经 Core 层互联，不收敛，多路径",
+        "supernode",
+        576,
+        true,
+        "按不收敛折算：144 台 Core × 64 口 ÷ 16 个 SU",
       ),
     ],
     summary:
-      "每个机柜 72 张 GPU 是一个 NVLink 域；8 个机柜一个 SU（576 卡），16 个 SU 共 9216 卡，由两层胖树连起来。",
+      "每个机柜 72 张 GPU 是一个 NVLink 域；8 个机柜一个 SU（576 卡），16 个 SU 共 9216 卡，由三层胖树（Leaf / Spine / Core）连起来。",
     source:
-      "NVIDIA GB200 / GB300 NVL72 与 DGX SuperPOD 参考架构（公开文档）：每柜 18 个托盘 × 4 GPU、9 个 NVLink 交换托盘、铜缆背板；SU = 8 柜 = 576 GPU，16 个 SU = 9216 GPU。Leaf 数量和光链路条数是按不收敛数出来的，未逐项核对。",
+      "NVIDIA DGX SuperPOD GB200 参考架构（RA-11338-001，2025-06）：每柜 18 个托盘 × 4 GPU、9 个 NVLink 交换托盘各 2 颗芯片、每张 GPU 到 18 颗芯片各 1 条铜缆链路；每托盘 4 个 400G 网卡（每 GPU 1 个），按轨对齐的不收敛胖树；SU = 8 柜 = 576 GPU，16 个 SU = 9216 GPU，用 512 台 Leaf、384 台 Spine、144 台 Core。Leaf 到 Spine、Spine 到 Core 的条数是按不收敛折算的。下一代 Vera Rubin 参考架构改用 144 口交换机，两层、双平面，每张 GPU 有第二条路径，这里没有按它建。",
+    date: "2027-01-01",
+    refs: ["nvidia-gb200-ra", "nvidia-gb200-ocp", "nvidia-vera-rubin-ra"],
+    kinds: { "link:spine": "assumed", "link:core": "assumed" },
     note: "",
   },
   {
@@ -404,7 +468,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "每柜 36 张 GPU，两柜用铜缆拼成一个 72 卡域",
       ),
       part("card", "GPU", "pod", 72),
-      part("nvswitch", "NVLink 交换托盘", "pod", 9),
+      part("nvswitch", "NVLink 交换托盘", "pod", 18, "每个机柜 9 个"),
     ],
     connections: [
       link(
@@ -452,7 +516,15 @@ export const topologyPresets: readonly TopologyPreset[] = [
     summary:
       "每个 pod 72 张 GPU（两个机柜）；后端是三层调度式以太网，4 个区共 18432 卡、不收敛。这里按一个区 4608 卡（64 个 pod）为一组，万卡档 2 组。",
     source:
-      "Meta 工程博客与 Hot Chips 2025 材料（公开）：Catalina 每 pod 两个 IT 机柜共 72 GPU、后端每 GPU 2×400G；DSF 双级 3 层交换、18432 个加速器、不收敛。另有三层浅缓存以太网方案（每栋楼最多 20736 GPU），楼间再用汇聚层连到更大规模。光链路条数按各层不收敛数出来，未逐项核对。",
+      "Meta 工程博客与 Hot Chips 2025 材料（公开）：Catalina 每 pod 两个 IT 机柜共 72 GPU、每柜 9 个 NVLink 交换托盘、后端每 GPU 2×400G 光纤到行末交换机；DSF 由 RDSW、FDSW 两级加第二级 SDSW 把 4 个区连成 18432 个加速器，不收敛。每区 4608 卡是 18432 ÷ 4 折算的，原文没有给。后来的楼宇级以太网（先用 DSF，后改浅缓存的非调度式网络）每栋楼最多连 20736 张 GPU，楼间再用汇聚层连到更大规模。各层光链路条数按不收敛折算，原文没有逐层给出。",
+    date: "2027-01-01",
+    refs: [
+      "meta-catalina-hc2025",
+      "meta-dsf",
+      "meta-ocp2025",
+      "meta-prometheus",
+    ],
+    kinds: { "link:fdsw": "assumed", "link:sdsw": "assumed" },
     note: "",
   },
   {
@@ -489,16 +561,19 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "ToR 到汇聚",
         "cluster",
         "optical",
-        "两层双平面 Clos，接近不收敛，多路径",
+        "两层双平面 Clos，接近不收敛（1.067:1），多路径",
         "supernode",
-        1920,
+        960,
         true,
+        "每台 ToR 60 个 400G 上行口，16 台共 960 条",
       ),
     ],
     summary:
       "传统形态：8 卡服务器，128 台一组（1024 卡）；网卡双上联两台 ToR，ToR 上面一层汇聚，单个集群约 1.5 万卡，再往上加一层核心（收敛比 15:1）到 10 万卡。",
     source:
-      "阿里云 HPN 论文（SIGCOMM 2024，公开）：每台 8 GPU、每卡 2×200G 双 ToR、两层双平面、每组 1024 GPU、每集群约 1.5 万 GPU。Meta 的 2.4 万卡 H100 集群也是 8 卡服务器加三层以太网。ToR 到汇聚的条数按 1.067:1 折算，未逐项核对。",
+      "阿里云 HPN 论文（SIGCOMM 2024，公开）：每台 8 GPU、每卡 2×200G 分别上联两台 ToR、单芯片 51.2T 交换机、每组 16 台 ToR 连 1024 张在用 GPU（另有 64 张备份）、每台 ToR 60 个 400G 上行口（收敛比 1.067:1）、两层双平面、每个 Pod 约 1.5 万 GPU，再加一层核心（收敛比 15:1）到 10 万 GPU。备份 GPU 这里没有计入。Meta 的 2.4 万卡 H100 集群也是 8 卡服务器加三层以太网（Llama 3 论文）。",
+    date: "2027-01-01",
+    refs: ["alibaba-hpn", "meta-llama3"],
     note: "",
   },
   {
@@ -522,7 +597,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "光交换机（OCS）",
         "supernode",
         48,
-        "TPU v4 的数量：48 台 136 口，供 4096 颗芯片",
+        "取 TPU v4 的数量（48 台 136 口，供 64 个立方体 4096 颗）；144 个立方体用多少台没有公开",
       ),
     ],
     connections: [
@@ -531,7 +606,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "立方体内",
         "pod",
         "electrical",
-        "每颗芯片 6 条直连链路，铜缆，组成 4×4×4 环面",
+        "每颗芯片 6 条直连链路；柜内用铜缆连成 4×4×4 网格，环面的回绕链路走立方体各面的光口",
         "card",
         3,
         false,
@@ -552,7 +627,10 @@ export const topologyPresets: readonly TopologyPreset[] = [
     summary:
       "每个立方体 64 颗芯片（4×4×4），芯片之间直连、不经分组交换机；144 个立方体共 9216 颗，立方体之间的光链路经光交换机，可以重新编排。",
     source:
-      "Google TPU v4 论文与 Ironwood 公开介绍：64 颗一个立方体、三维环面、每颗 6 条链路；v4 是 64 个立方体 4096 颗、48 台光交换机，Ironwood 是 144 个立方体 9216 颗。光交换是换备用立方体，按弹性恢复处理，不算换路重传。",
+      "Google TPU v4 论文（ISCA 2023）与 Ironwood 公开介绍：每主机 4 颗、64 颗一个立方体、每颗 6 条链路、每个立方体 6 个面各 16 条共 96 个光口；v4 是 64 个立方体 4096 颗、48 台光交换机，Ironwood 是 144 个立方体 9216 颗。立方体或链路出故障时由光交换机绕开、换上备用立方体，按弹性恢复处理，不算换路重传。",
+    date: "2027-01-01",
+    refs: ["google-tpu-v4", "google-ironwood"],
+    kinds: { "part:ocs": "assumed" },
     note: "",
   },
   {
@@ -567,7 +645,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
     supernodes: 10,
     supernodesPerTier: 10,
     layers:
-      "0 层交换：柜内二维全互联、16 柜四维全互联，全部用电；只有 pod 之间用光",
+      "不经高基数交换机：柜内二维全互联、16 柜四维全互联，全部用电（柜内有低基数交换机做汇聚）；只有 pod 之间用光",
     parts: [
       part("board", "单板", "pod", 8, "每板 8 张 NPU，板内一维全互联"),
       part("card", "NPU 卡", "pod", 65, "64 张工作卡 + 1 张备份卡"),
@@ -578,7 +656,7 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "柜内",
         "pod",
         "electrical",
-        "8 块单板在背板上二维全互联，不经交换机",
+        "8 块单板在背板上二维全互联，NPU 之间直连；柜内另有低基数交换机汇聚出柜链路",
         "card",
         0,
         false,
@@ -604,13 +682,16 @@ export const topologyPresets: readonly TopologyPreset[] = [
         "supernode",
         144,
         true,
-        "假设：论文称光器件比 Clos 少 93%，按每卡 2 条的 7% 折算",
+        "折算：论文称光互连器件用量比 Clos 少 93%，按每卡 2 条的 7% 计；论文没有给每个 pod 的条数",
       ),
     ],
     summary:
-      "尽量不用交换机和光互联：柜内 64 卡在背板上全互联，16 个机柜用电缆再全互联成 1024 卡，只有更大范围才用光。",
+      "尽量不用高基数交换机和光互联：柜内 64 卡在背板上全互联，16 个机柜用电缆再全互联成 1024 卡，只有更大范围才用光。",
     source:
-      "UB-Mesh 论文（arXiv 2503.20377，公开）：单板 8 卡、机柜 64 卡二维全互联加 1 张备份卡、16 柜四维全互联成 1024 卡、再经光 Clos 到 8000 卡量级；论文称 8000 卡规模网络 MTBF 98.5 小时，Clos 是 13.8 小时。“光器件少 93%”这次调研没有核对到原文，光链路条数是按它折算的假设。",
+      "UB-Mesh 论文（arXiv 2503.20377，公开）：单板 8 卡、机柜 64 卡二维全互联加 1 张备份卡、16 柜四维全互联成 1024 卡、再经高基数交换机组成的 Clos 到 8000 卡量级；论文称高基数交换机用量少 98%、光互连器件少 93%，8000 卡规模网络 MTBF 98.5 小时，Clos 是 13.8 小时。pod 之间的光链路条数是按“少 93%”折算的，论文没有直接给。",
+    date: "2027-01-01",
+    refs: ["ubmesh"],
+    kinds: { "link:uplink": "assumed" },
     note: "",
   },
 ];
@@ -698,7 +779,8 @@ export function boundUnits(counts: TopologyCounts, moduleId: string) {
 
 /**
  * 把组网参数落到模型上（就地修改）：集群规模、目标、取自组网的部件数量，
- * 以及依赖冗余链路的措施（适用范围取带保护的链路占比；一条带保护的链路都没有时关掉）。没有组网数据的模型不动。
+ * 以及依赖冗余链路的措施（适用范围取带保护的链路占比；一条带保护的链路都没有时关掉，
+ * 其余情况不动用户自己的开关）。没有组网数据的模型不动。
  */
 export function syncTopology(model: CoreModel) {
   const topology = model.topology;
@@ -716,9 +798,12 @@ export function syncTopology(model: CoreModel) {
   }
   for (const measure of model.measures) {
     if (!measure.requires) continue;
-    const share = protectedLinkShare(model, measure.modeIds, counts);
+    const share = protectedLinkShare(model, measure.modeIds, counts),
+      unavailable = measure.applicability <= 0;
     measure.applicability = share;
-    measure.enabled = share > 0;
+    // 没有带保护的链路时关掉；从“没有”变成“有”时打开；其余情况保留用户自己的开关
+    if (share <= 0) measure.enabled = false;
+    else if (unavailable) measure.enabled = true;
   }
   return model;
 }
@@ -746,7 +831,15 @@ export function protectedLinkShare(
 export function presetTopology(preset: string, tiers = 1): Topology {
   const found =
       topologyPresets.find((p) => p.preset === preset) ?? topologyPresets[0],
-    { summary: _summary, source, family: _family, ...topology } = found;
+    {
+      summary: _summary,
+      source,
+      family: _family,
+      date: _date,
+      refs: _refs,
+      kinds: _kinds,
+      ...topology
+    } = found;
   return structuredClone({
     ...topology,
     note: source,

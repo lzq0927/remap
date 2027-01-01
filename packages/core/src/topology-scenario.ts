@@ -1,5 +1,6 @@
 import { defaultCoreModel } from "./defaults";
 import {
+  originKindNames,
   parseCoreModel,
   recoveryLevels,
   type CoreModel,
@@ -9,6 +10,7 @@ import {
   type RecoveryClassKey,
 } from "./model";
 import { applyMeasures, assess } from "./assess";
+import { bindOrigins, origin } from "./provenance";
 import {
   presetTopology,
   syncTopology,
@@ -398,7 +400,7 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
   measure("fault-agent").rationale =
     "自动定位并给出处置方案，人工恢复时间从 4 小时缩到 1 小时。静默故障漏检后仍要 48 小时才被发现，不在这一项里改变。";
   measure("aicore-screening").rationale =
-    "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%；同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断，同样消减 60%。比例沿用 50 万卡方案（用户 2026-12-13 确认），推荐和甜点路线不再往上加码。";
+    "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%；同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断，同样消减 60%。比例沿用 50 万卡方案（用户 2026-12-13 确认），推荐和甜点路线不往上加码。";
   measure("online-screen").rationale =
     "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组（含 AICore），失效率消减 10%；在线压测只能做到 10%，推荐和甜点路线不再往上加码。HBM 不计在内。压测占用的时间未计入。";
   measure("sdc-detection").rationale =
@@ -459,10 +461,132 @@ export function topologyScenario(preset = "pod72", tiers = 1): CoreModel {
   measure("hbm-ecc").rationale =
     `新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（比例沿用 50 万卡方案）：每卡 ${fixed(hbm.fit)} FIT → ${fixed(hbm.fit * 0.4)} FIT。`;
 
+  // ---------- 出处：在默认场景的登记上，改掉本口径重新搭的那些 ----------
+  const origins = model.origins!,
+    base = { ...origins },
+    given = (note: string, date: string) => origin("given", note, date),
+    shares =
+      "352 卡超节点：无感 21%、step 级 8%、弹性 70%、进程级 0~1%、任务级 1%；72 卡 pod：71%、10%、18%、0~1%、1%",
+    backSolved = (what: string) =>
+      origin(
+        "derived",
+        `${what}是反推的：取值使两种给定组网算出的恢复方式占比与用户给的大致对上（${shares}）。待用内部数据替换`,
+        "2026-12-29",
+      ),
+    processNote =
+      "进程重调度耗时 240 秒是现有措施（2026-11-24）。30% 是它处理的故障所占的统计比例，不是成功率（用户 2026-12-29）：这里按故障模式对应，只管故障局限在单卡计算、内存或软件上的四种故障，成功即恢复；这四种在上一代打断任务的故障里合计约占 30%。对应到哪几种故障是反推的，待确认";
+  for (const key of Object.keys(origins))
+    if (
+      key === "modes:hard.process" ||
+      key.startsWith("mode:optical-") ||
+      [...dropped].some((id) => key.startsWith(`measure:${id}`))
+    )
+      delete origins[key];
+  Object.assign(origins, {
+    "scenario.targetCurve": given(
+      "1 万卡 98.5%、10 万卡 97%、50 万卡 95%：沿用用户此前给定的规模–目标对照",
+      "2026-12-15",
+    ),
+    "scenario.reserve": origin(
+      "assumed",
+      "组网口径不单列备卡冗余：组网里的备份卡按在位计入故障率，不计入可用度损失",
+      "2026-12-28",
+    ),
+    "scenario.overhead": given(
+      `检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次阻塞 ${I.checkpointBlockSeconds} 秒，公共开销 = 4 ÷ 604 = ${pct(overhead, 2)}，方案里不改`,
+      "2026-12-16",
+    ),
+    "modes:hard.impact": given(
+      "按用户要求去掉恢复域折算：打断任务的故障一次按打断整个任务计，系数 1；损失多少看它以哪种方式恢复",
+      "2026-12-28",
+    ),
+    "modes:sdc.impact": given("按用户要求去掉恢复域折算：系数 1", "2026-12-28"),
+    "mode:hi-one-fault.fit": given(
+      `Hi-ONE 每个 ${I.hiOneFit} FIT，下一代现状就用它；数量按 NPU 1:1`,
+      "2026-12-28",
+    ),
+    "mode:link-fault.fit": given(
+      `光链路每条 ${I.linkFit} FIT，取自以前代际的统计（脏污等）`,
+      "2026-12-28",
+    ),
+    // 换了档位之后，elastic 这一档放的是进程级恢复（进程重调度）
+    "modes:hard.elastic": origin("derived", processNote, "2026-12-29"),
+    "measure:fast-recover": origin("derived", processNote, "2026-12-29"),
+    "measure:link-protect": origin(
+      "assumed",
+      `换路重传与降 lane 归组件级、接住的算作 MTBF 的补偿，是用户 2026-12-29 给定的；能接住 ${pct(I.linkProtectCoverage, 0)} 是假设（两条冗余路径同时出问题或器件彻底失效时接不住）`,
+      "2026-12-29",
+    ),
+    "measure:link-protect.quiet.hours": origin(
+      "library",
+      `切换 ${I.linkSwitchSeconds} 秒，之后降速运行 ${I.linkDegradedSeconds / 60} 分钟：取自扩展机制库 R-FABRIC-DEGRADE（网络绕行与降级运行），待用实测替换`,
+      "2026-12-29",
+      ["lib-mechanisms"],
+    ),
+    "measure:link-protect.quiet.impact": origin(
+      "library",
+      `降速期间损失 ${pct(I.linkDegradedLoss)} 的产能，连同切换的 ${I.linkSwitchSeconds} 秒折合成整段时间的平均损失：取自扩展机制库 R-FABRIC-DEGRADE，待用实测替换`,
+      "2026-12-29",
+      ["lib-mechanisms"],
+    ),
+    "measure:elastic-recover": given(
+      "弹性恢复成功率 0.99、耗时 60 秒（预计改进，2026-11-24）。只对换掉故障资源就能继续的硬件故障有用，软件、存储、管理面和机房供电的故障不走这一级：这个范围是本口径的假设",
+      "2026-12-29",
+    ),
+    "measure:fast-checkpoint": given(
+      "任务级恢复的恢复时间 10 分钟 → 5 分钟；保存间隔和每次保存的阻塞不变",
+      "2026-12-16",
+    ),
+    "measure:hbm-ecc": given(
+      "HBM 不可纠正错误消减 60%：比例沿用 50 万卡方案（用户 2026-12-14 给定 71 → 29 次/周）",
+      "2026-12-14",
+    ),
+  });
+  for (const q of I.quietMeasures) {
+    origins[`measure:${q.id}`] = backSolved(
+      `无感恢复按部件各有各的机制是用户 2026-12-29 的要求；这类故障里能接住 ${pct(q.share, 0)} `,
+    );
+    origins[`measure:${q.id}.quiet.hours`] = origin(
+      "assumed",
+      `每次切换约 ${q.seconds} 秒，假设，待用内部数据替换`,
+      "2026-12-29",
+    );
+    origins[`measure:${q.id}.quiet.impact`] = origin(
+      "assumed",
+      "切换的这几秒按全部产能损失计（保守取值）",
+      "2026-12-29",
+    );
+  }
+  for (const q of I.stepMeasures) {
+    origins[`measure:${q.id}`] = backSolved(
+      `走到 step 级的故障里能这样恢复的比例 ${pct(q.share, 0)} `,
+    );
+    for (const param of ["replay.hours", "replay.failHours"])
+      origins[`measure:${q.id}.${param}`] = origin(
+        "assumed",
+        `重做一个 step 约 ${q.seconds} 秒，成功和失败都花这么久；假设，待用内部数据替换`,
+        "2026-12-29",
+      );
+  }
+  for (const mode of model.modes)
+    if (scaled.has(mode.moduleId)) {
+      const key = `mode:${mode.id}.fit`,
+        from = base[key];
+      origins[key] = origin(
+        "derived",
+        `故障率取 50 万卡基线的 ${pct(factor, 0)}：这个系数是反推的，使消除光链路问题后的万卡 MTBF 正好是给定的 ${I.clearedMtbfHours} 小时（用户 2026-12-28 给定）` +
+          (from
+            ? `。基线的出处（${originKindNames[from.kind]}，次数为 50 万卡口径）：${from.note}`
+            : ""),
+        "2026-12-28",
+        from?.refs ?? [],
+      );
+    }
+
   const tierName = Number.isInteger(counts.tiers)
     ? `${counts.tiers} 万卡档`
     : `${fixed(counts.cards / 10000, 1)} 万卡`;
   model.name = `${tierName} · ${topology.name}`;
   model.source = `组网口径（2026-12-29）：以默认 50 万卡模型的故障库、恢复链和措施库为底，按组网重新搭。用户给定：Hi-ONE 每个 ${I.hiOneFit} FIT、与 NPU 1:1；光链路每条 ${I.linkFit} FIT；消除光链路问题后万卡 MTBF ${I.clearedMtbfHours} 小时；72、352、176 三种组网是全光互联；进程重调度的 30% 是统计占比；换路重传与降 lane 归组件级、算作 MTBF 的补偿；两种给定组网的恢复方式占比。假设或反推、待用内部数据替换：各组网的光链路条数；其余故障率取 50 万卡基线的 ${pct(factor, 0)}；每种故障由哪项措施恢复、各能接住多少；换路重传与降 lane 接住的比例和性能损失。检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次 ${I.checkpointBlockSeconds} 秒，公共开销 ${pct(overhead, 2)}。不做影响范围折算；恢复方式分无感恢复和恢复链 ${recoveryLevels.length} 级，按粒度从小到大尝试。`;
-  return parseCoreModel(model);
+  return parseCoreModel(bindOrigins(model));
 }

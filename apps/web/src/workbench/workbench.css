@@ -3437,7 +3437,7 @@ h2.rw-direction {
   color: var(--rw-ink-2);
   font-size: 13px;
 }
-.rw-inline-field > span {
+.rw-inline-field > span:first-child {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -3995,4 +3995,377 @@ h2.rw-direction {
   margin: 18px 0 8px;
   font-size: 14px;
   font-weight: 650;
+}
+
+/* ---------- 数据来源 ---------- */
+.rw-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- 口径标注、越界提示与宽表滚动（第 1、2 步与基础库） ---------- */
+/* 数字输入越界被改写时的提示：按输入框位置浮在下方，几秒后消失 */
+.rw-field-note {
+  position: fixed;
+  z-index: 90;
+  max-width: 300px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: #1d2433;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(16, 24, 40, 0.25);
+}
+.rw-field-note:empty {
+  padding: 0;
+  box-shadow: none;
+}
+/* 第 1 步预算卡：目标与口径的小字说明，现状值放在项目名下面一行 */
+.rw-budget-note {
+  margin-top: 6px;
+  color: var(--rw-ink-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.rw-budget-note .rw-link {
+  margin-left: 4px;
+  font-size: 12.5px;
+}
+.rw-budget dt.is-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.rw-budget-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--rw-ink-3);
+  font-size: 12.5px;
+}
+.rw-budget dl > div:has(dt.is-stack) {
+  align-items: flex-start;
+}
+.rw-budget-checkpoint {
+  margin-top: 6px;
+}
+/* ---------- 口径标注等：结束 ---------- */
+.rw-origin {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--rw-idle-soft);
+  color: var(--rw-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.rw-origin.is-measured {
+  background: var(--rw-good-soft);
+  color: var(--rw-good);
+}
+.rw-origin.is-derived,
+.rw-origin.is-assumed,
+.rw-origin.is-none {
+  background: var(--rw-warn-soft);
+  color: var(--rw-warn);
+}
+.rw-origin-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.rw-origin-summary button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--rw-line);
+  border-radius: 8px;
+  background: var(--rw-surface);
+  cursor: pointer;
+}
+.rw-origin-summary button.is-active {
+  border-color: var(--rw-accent);
+  background: var(--rw-accent-soft);
+}
+.rw-origin-summary small {
+  color: var(--rw-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.rw-origin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+.rw-origin-filters select,
+.rw-search {
+  height: 34px;
+  border: 1px solid var(--rw-line-strong);
+  border-radius: 7px;
+  background: var(--rw-surface);
+}
+.rw-origin-filters select {
+  padding: 0 8px;
+}
+.rw-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: var(--rw-ink-3);
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+.rw-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--rw-ink);
+}
+.rw-search:focus-within {
+  border-color: var(--rw-accent);
+}
+.rw-table.is-sources {
+  table-layout: fixed;
+  width: 100%;
+}
+.rw-table.is-sources th,
+.rw-table.is-sources td {
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rw-table.is-sources thead th:nth-child(1) {
+  width: 24%;
+}
+.rw-table.is-sources thead th:nth-child(2) {
+  width: 17%;
+}
+.rw-table.is-sources thead th:nth-child(3) {
+  width: 116px;
+}
+.rw-table.is-sources thead th:nth-child(5) {
+  width: 44px;
+}
+.rw-table.is-sources tbody th {
+  font-weight: 600;
+  text-align: left;
+}
+.rw-table.is-sources small {
+  display: block;
+  margin-top: 2px;
+  color: var(--rw-ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.rw-table.is-sources .is-value {
+  font-variant-numeric: tabular-nums;
+}
+.rw-table.is-sources .is-note {
+  color: var(--rw-ink-2);
+  font-size: 13px;
+}
+.rw-table.is-sources small.rw-origin-changed {
+  color: var(--rw-warn);
+}
+.rw-ref {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--rw-line-strong);
+  text-underline-offset: 2px;
+}
+a.rw-ref:hover,
+.rw-references a:hover {
+  color: var(--rw-accent);
+}
+.rw-source-note {
+  display: block;
+  margin-top: 6px;
+  color: var(--rw-ink-3);
+  font-size: 13px;
+}
+.rw-method-notes {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+.rw-method-notes dt {
+  font-weight: 600;
+}
+.rw-method-notes dd {
+  margin: 2px 0 0;
+  color: var(--rw-ink-2);
+  max-width: 92ch;
+}
+.rw-method-notes small,
+.rw-references small {
+  display: block;
+  margin-top: 3px;
+  color: var(--rw-ink-3);
+  font-size: 12px;
+}
+.rw-reference-group + .rw-reference-group {
+  margin-top: 16px;
+}
+.rw-reference-group h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rw-ink-3);
+}
+.rw-references {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rw-references a {
+  color: var(--rw-ink);
+}
+.rw-reference-title {
+  font-weight: 600;
+}
+.rw-references p {
+  margin: 2px 0 0;
+  color: var(--rw-ink-2);
+  font-size: 13px;
+  max-width: 100ch;
+}
+.rw-references code {
+  font-size: 12px;
+}
+.rw-origin-form {
+  display: grid;
+  gap: 14px;
+}
+.rw-origin-form label {
+  display: grid;
+  gap: 4px;
+}
+.rw-origin-form label > span {
+  font-weight: 600;
+  font-size: 13px;
+}
+.rw-origin-form select,
+.rw-origin-form input,
+.rw-origin-form textarea {
+  padding: 7px 9px;
+  border: 1px solid var(--rw-line-strong);
+  border-radius: 7px;
+  background: var(--rw-surface);
+  font: inherit;
+  color: inherit;
+}
+.rw-origin-form small {
+  color: var(--rw-ink-3);
+  font-size: 12px;
+}
+/* 每一步页脚里通往“数据来源”的小链接：看得见，但不抢眼 */
+.rw-source-link {
+  align-self: center;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  color: var(--rw-ink-3);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--rw-line-strong);
+  text-underline-offset: 3px;
+}
+.rw-source-link:hover {
+  color: var(--rw-accent);
+}
+
+/* ---------- 输入不确定性（龙卷风图） ---------- */
+.rw-tornado {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 10px;
+}
+.rw-tornado-row,
+.rw-tornado-axis {
+  display: grid;
+  grid-template-columns: minmax(220px, 34%) 1fr;
+  gap: 14px;
+  align-items: center;
+}
+.rw-tornado-row > span {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.rw-tornado-row > span small {
+  display: block;
+  color: var(--rw-ink-3);
+  font-size: 12px;
+}
+.rw-tornado-row > div,
+.rw-tornado-axis > div {
+  position: relative;
+  height: 22px;
+  margin-right: 124px;
+}
+.rw-tornado-axis > div {
+  height: 18px;
+}
+.rw-tornado i {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 0;
+  border-left: 1px dashed var(--rw-ink-3);
+}
+.rw-tornado i.is-target {
+  border-left: 1.5px solid var(--rw-ink);
+}
+.rw-tornado i em {
+  position: absolute;
+  bottom: 2px;
+  left: 4px;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--rw-ink-2);
+  white-space: nowrap;
+}
+.rw-tornado i.is-target em {
+  left: auto;
+  right: 4px;
+  color: var(--rw-ink);
+  font-weight: 600;
+}
+.rw-tornado-row b {
+  position: absolute;
+  top: 4px;
+  height: 14px;
+  min-width: 2px;
+  border-radius: 3px;
+  background: var(--rw-series-1);
+}
+.rw-tornado-row b.is-cross {
+  background: var(--rw-warn-mark);
+}
+.rw-tornado-row > div > small {
+  position: absolute;
+  top: 2px;
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--rw-ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

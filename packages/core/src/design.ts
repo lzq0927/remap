@@ -51,7 +51,7 @@ export function shapley(
       ? (active: Set<string>) => evaluate(new Set([...fixed, ...active]))
       : evaluate,
     result = new Map<string, number>(ids.map((id) => [id, 0]));
-  if (!n) return { values: result, exact: true };
+  if (!n) return { values: result, exact: true, maxError: 0 };
   if (n <= exactSubsetLimit) {
     const size = 1 << n,
       value = new Float64Array(size);
@@ -74,11 +74,13 @@ export function shapley(
               weight * (value[mask | (1 << i)] - value[mask]),
           );
     }
-    return { values: result, exact: true };
+    return { values: result, exact: true, maxError: 0 };
   }
-  // 措施过多时改用固定种子的排列抽样，结果可复现。
+  // 措施过多时改用固定种子的排列抽样（Castro 等 2009 的估计量），结果可复现；
+  // 同时给出抽样误差，便于判断显示到几位小数有意义。
   const random = mulberry(20261117),
-    samples = 800;
+    samples = 800,
+    squares = new Map<string, number>(ids.map((id) => [id, 0]));
   for (let s = 0; s < samples; s++) {
     const order = [...ids];
     for (let i = n - 1; i > 0; i--) {
@@ -91,10 +93,18 @@ export function shapley(
       active.add(id);
       const next = availabilityOf(active);
       result.set(id, result.get(id)! + (next - previous) / samples);
+      squares.set(id, squares.get(id)! + (next - previous) ** 2);
       previous = next;
     }
   }
-  return { values: result, exact: false };
+  // 各措施分摊值的 95% 抽样误差里最大的那个
+  let maxError = 0;
+  for (const id of ids) {
+    const mean = result.get(id)!,
+      variance = Math.max(0, squares.get(id)! / samples - mean * mean);
+    maxError = Math.max(maxError, 1.96 * Math.sqrt(variance / samples));
+  }
+  return { values: result, exact: false, maxError };
 }
 
 export interface MeasureContribution {
@@ -803,6 +813,61 @@ export const NEGLIGIBLE_DROP = 0.0005;
  * 设计甜点在没有仿真结果时用它，“哪些必须做”固定用它。
  */
 export const ROBUST_MARGIN = 0.01;
+/** 没有别的依据时的稳健余量：允许损失的 20%，不超过 1 个百分点（目标 95% 时正好是 1 个百分点）。 */
+export const defaultRobustMargin = (target: number) =>
+  Math.min(ROBUST_MARGIN, 0.2 * (1 - target));
+export interface RobustMargin {
+  margin: number;
+  /** custom：手动设定；default：按规则的默认值；window：仿真里窗口波动需要的；inputs：输入不确定性需要的。 */
+  source: "custom" | "default" | "window" | "inputs";
+  /** 规则的默认值。 */
+  base: number;
+  /** 仿真得到的窗口波动余量（均值 − 规定比例对应的分位数）；没有有效的验证结果时没有。 */
+  window?: number;
+  /** 输入不确定性余量（方案值 − 输入浮动时的第 5 百分位）；没有有效的验证结果时没有。 */
+  inputs?: number;
+}
+/**
+ * 全工具统一用的稳健余量：“哪些必须做”和“设计甜点”都用它。
+ * 手动设定的优先；否则取默认值、窗口波动余量、输入不确定性余量三者中最大的。
+ * verification 只在它对应当前参数时传入。
+ */
+export function robustMarginOf(
+  model: CoreModel,
+  verification?: {
+    design: { robustMargin?: number };
+    uncertainty?: { design: { nominal: number; p05: number } };
+  } | null,
+): RobustMargin {
+  const base = defaultRobustMargin(model.scenario.target),
+    window = verification?.design.robustMargin,
+    inputs = verification?.uncertainty
+      ? Math.max(
+          0,
+          verification.uncertainty.design.nominal -
+            verification.uncertainty.design.p05,
+        )
+      : undefined,
+    found = {
+      ...(window !== undefined ? { window } : {}),
+      ...(inputs !== undefined ? { inputs } : {}),
+    };
+  if (model.scenario.robustMargin !== undefined)
+    return {
+      margin: model.scenario.robustMargin,
+      source: "custom",
+      base,
+      ...found,
+    };
+  const margin = Math.max(base, window ?? 0, inputs ?? 0);
+  return {
+    margin,
+    source:
+      margin === base ? "default" : margin === window ? "window" : "inputs",
+    base,
+    ...found,
+  };
+}
 /** 稳健目标 = 目标 + 稳健余量。 */
 export const robustTarget = (target: number, margin = ROBUST_MARGIN) =>
   Math.min(0.999999, target + margin);
@@ -1023,10 +1088,11 @@ export function sweetSpots(model: CoreModel, margin = 0.01): SweetSpot[] {
         })(active),
       plannedDegree = Math.min(1, Math.max(0, (effect.value - start) / span)),
       full = at(1),
-      // 可用度随改进程度单调上升：二分求刚好达到某个水平的改进程度
+      // 可用度随改进程度单调上升（个别参数例外，见下）：二分求刚好达到某个水平的改进程度
       degreeFor = (level: number) => {
-        if (full < level) return null;
+        // 不改这个参数就已经够了：先判这个。个别参数推到极限反而略降（如把故障留给更慢的一级恢复），不能因此说成“够不着”
         if (at(0) >= level) return 0;
+        if (full < level) return null;
         let low = 0,
           high = 1;
         for (let i = 0; i < 40; i++) {

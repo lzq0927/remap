@@ -44,7 +44,7 @@ import StepAllocate from "./StepAllocate";
 import StepAssess from "./StepAssess";
 import StepDesign from "./StepDesign";
 import StepVerify from "./StepVerify";
-import Library from "./Library";
+import Library, { type LibraryTab } from "./Library";
 import { setNaming } from "./names";
 import { downloadDeck, downloadReport } from "./report";
 
@@ -66,6 +66,8 @@ interface WorkbenchValue {
     seed?: number;
   }) => Promise<void>;
   goto: (step: number) => void;
+  /** 打开“数据来源”；给了搜索词就直接筛到相关的输入。 */
+  showSources: (query?: string) => void;
 }
 const WorkbenchContext = createContext<WorkbenchValue | null>(null);
 export function useWorkbench() {
@@ -84,7 +86,7 @@ const purposes = [
   "按规模确定系统目标，影响大的模块单独指定，其余按方法分到每个模块。",
   "由器件失效率、故障模式和恢复链算出现状，从频次和单次损失两个角度找差距。",
   "措施分为组件级和系统级两层，按收益排出重点做哪几项、做到什么程度。",
-  "用独立的仿真方法检验所选设计，给出能否达标的结论。",
+  "用蒙特卡洛仿真校核所选设计，给出能否达标的结论，以及输入不准时结论稳不稳。",
 ];
 
 export default function Workbench({
@@ -104,7 +106,8 @@ export default function Workbench({
     [verifying, setVerifying] = useState(false),
     [menu, setMenu] = useState(false),
     [exporting, setExporting] = useState(false),
-    [library, setLibrary] = useState(false),
+    [library, setLibrary] = useState<LibraryTab | false>(false),
+    [sourceQuery, setSourceQuery] = useState(""),
     [step, setStep] = useState(() => {
       const saved = Number(session.get("remap.step." + task.id));
       return Number.isInteger(saved) && saved >= 0 && saved < 4 ? saved : 0;
@@ -167,6 +170,11 @@ export default function Workbench({
     },
     [task.id],
   );
+  const showSources = useCallback((query = "") => {
+    setSourceQuery(query);
+    setLibrary("sources");
+    window.scrollTo({ top: 0 });
+  }, []);
   const analysis = useMemo(() => (model ? analyze(model) : null), [model]);
   const runVerification = useCallback(
     async (options: { trials: number; seed?: number }) => {
@@ -260,6 +268,7 @@ export default function Workbench({
     verifying,
     runVerification,
     goto,
+    showSources,
   };
   const StepView = [StepAllocate, StepAssess, StepDesign, StepVerify][step];
   // 组网口径：第 1 步从组网开始，后面几步按中断和恢复方式的口径说明
@@ -323,9 +332,9 @@ export default function Workbench({
           </span>
           <button
             className={"rw-button" + (library ? " is-active" : "")}
-            aria-pressed={library}
+            aria-pressed={!!library}
             onClick={() => {
-              setLibrary(!library);
+              setLibrary(library ? false : "modes");
               window.scrollTo({ top: 0 });
             }}
           >
@@ -396,6 +405,9 @@ export default function Workbench({
                 >
                   导出模型参数（JSON）
                 </button>
+                <button role="menuitem" onClick={() => showSources()}>
+                  数据来源与口径
+                </button>
                 <button
                   role="menuitem"
                   onClick={() => {
@@ -427,6 +439,9 @@ export default function Workbench({
                       )
                         update((d) => {
                           delete d.topology;
+                          // 出处跟着场景走：换了场景，原来的登记不再适用
+                          delete d.origins;
+                          delete d.originValues;
                           Object.assign(d, novemberReferenceScenario());
                         });
                     }}
@@ -446,6 +461,8 @@ export default function Workbench({
                       update((d) => {
                         delete d.requirements;
                         delete d.topology;
+                        delete d.origins;
+                        delete d.originValues;
                         Object.assign(d, tenThousandCardScenario());
                       });
                   }}
@@ -463,6 +480,8 @@ export default function Workbench({
                     )
                       update((d) => {
                         delete d.requirements;
+                        delete d.origins;
+                        delete d.originValues;
                         Object.assign(d, topologyScenario());
                       });
                   }}
@@ -737,7 +756,13 @@ export default function Workbench({
 
         {library ? (
           <main className="rw-main">
-            <Library title={task.name} onBack={() => setLibrary(false)} />
+            <Library
+              title={task.name}
+              onBack={() => setLibrary(false)}
+              tab={library}
+              onTab={setLibrary}
+              sourceQuery={sourceQuery}
+            />
           </main>
         ) : (
           <main className="rw-main">
@@ -757,7 +782,14 @@ export default function Workbench({
               ) : (
                 <span />
               )}
-              {step < 3 && (
+              <button
+                className="rw-source-link"
+                onClick={() => showSources()}
+                title="每一项输入是给定的、实测的、来自公开资料的，还是反推或假设的"
+              >
+                本页数据的来源
+              </button>
+              {step < 3 ? (
                 <button
                   className="rw-button is-primary"
                   onClick={() => goto(step + 1)}
@@ -765,6 +797,8 @@ export default function Workbench({
                   下一步：{stepList[step + 1].name}
                   <ArrowRight size={16} aria-hidden />
                 </button>
+              ) : (
+                <span />
               )}
             </footer>
           </main>

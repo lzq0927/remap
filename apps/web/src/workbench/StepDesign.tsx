@@ -41,7 +41,8 @@ import {
   pathStageNames,
   pathStageOf,
   pathStages,
-  ROBUST_MARGIN,
+  robustMarginOf,
+  type RobustMargin,
   type Necessity,
   priorityPath,
   readParam,
@@ -89,6 +90,7 @@ import {
   percent,
   percentAgainst,
   points,
+  ratio,
   scale,
 } from "./format";
 import {
@@ -157,8 +159,7 @@ const layerTone = (category: MeasureCategory) =>
 const valueText = (measure: Measure, value: number) => {
   const effect = measure.effects[0];
   return effect.op === "reduce"
-    ? (effect.param === "coverage" ? "漏检率降低 " : "降低 ") +
-        percent(value, 0)
+    ? (effect.param === "coverage" ? "漏检率降低 " : "降低 ") + ratio(value)
     : effect.op === "subtract"
       ? "减少 " + formatParam(effect.param, value)
       : formatParam(effect.param, value);
@@ -275,7 +276,7 @@ export default function StepDesign() {
               {recommendation.removable.length
                 ? ""
                 : "已启用的措施缺一不可，去掉任何一项都会低于目标。　"}
-              下一步用独立仿真验证。
+              下一步用仿真验证。
             </p>
           </div>
         )}
@@ -705,14 +706,17 @@ export default function StepDesign() {
               <li>
                 <p>
                   <strong>组合收益。</strong>
-                  措施之间有重叠：故障率降低后，再缩短恢复时间能省下的损失也变少；两项都缩短同一段时间时只有更好的一项起作用。所以单项收益不能直接相加。组合路径从现状出发，每一步加入“在已选措施基础上提升最大”的一项，排在前面的就是扣除重叠之后最值得先做的。某一步的收益和“单独做”差得明显时，会指出是前面哪一项造成的：把那一项从前序措施里拿掉，看这一步的收益往回变多少，变得最多的就是它。标为“暂不优化”的措施不参与排序和推荐。
+                  措施之间有重叠：故障率降低后，再缩短恢复时间能省下的损失也变少；两项都缩短同一段时间时只有更好的一项起作用。所以单项收益不能直接相加。组合收益默认分段看：先做组件级（让故障更少），再做系统级（让每次损失更小），只改检查点开销的措施单列一段；每一段的提升在段内各项之间平等分摊（段内的
+                  Shapley
+                  值），后一段在前面各段全部做完的基础上算。切到“按提升大小”时换成另一种排法：从现状出发，每一步加入“在已选措施基础上提升最大”的一项；某一步的收益和“单独做”差得明显时，会指出是前面哪一项造成的。标为“暂不优化”的措施不参与排序和推荐。
                 </p>
               </li>
               <li>
                 <p>
                   <strong>贡献为什么用 Shapley 值。</strong>
                   逐个“去掉看看”得到的收益加起来不等于总提升。Shapley
-                  值对所有启用顺序求平均边际收益，满足“相加等于总提升”“作用相同的措施贡献相同”“没有作用的措施贡献为零”和可加性这四项公理。所以同一项措施会有三个不同的数：单独做（只上它一项）、组合路径里的增量（前面的都做了再加它）、分摊值（总提升里算它多少，介于前两者之间）。三个数都对，回答的问题不同。
+                  值对所有启用顺序求平均边际收益，满足“相加等于总提升”“作用相同的措施贡献相同”“没有作用的措施贡献为零”和可加性这四项公理。所以同一项措施会有几个不同的数：单独做（只上它一项）、去掉它会少多少（其余都做了）、贡献（总提升里算它多少，不分先后）、段内分摊（先组件级后系统级时算它多少）。几个数都对，回答的问题不同；本页的结论和排序统一用“贡献”。措施超过
+                  14 项时贡献用固定种子的抽样估计，抽样误差在 0.01 pp 以内。
                 </p>
                 <Formula>
                   φᵢ = Σ_S |S|!·(n−|S|−1)! / n! · [ A(S ∪ {"{i}"}) − A(S) ]
@@ -1064,8 +1068,6 @@ function PathSection() {
         Math.abs(s.gain) >= (graded ? NEGLIGIBLE_DROP / 10 : NEGLIGIBLE_DROP),
     ),
     hidden = path.steps.filter((s) => !shown.includes(s)),
-    shownIn = (layer: PathStage) =>
-      shown.filter((s) => stageOf(s) === layer).length,
     last = path.steps[count - 1],
     staged = order !== "gain",
     met = analysis.recommendation.kind === "met",
@@ -1155,8 +1157,7 @@ function PathSection() {
           {stages.segments.map((segment, index) => (
             <Fragment key={segment.layer}>
               {index > 0 && "；"}
-              <b>{pathStageNames[segment.layer]}</b> {shownIn(segment.layer)}{" "}
-              项，
+              <b>{pathStageNames[segment.layer]}</b> {segment.count} 项，
               {stageChange(segment)}，可用度{" "}
               <b>
                 {points(segment.to.availability - segment.from.availability)}
@@ -1169,7 +1170,7 @@ function PathSection() {
       )}
       {staged ? (
         <p className="rw-lead">
-          每一段内各项措施不分先后：这一段的提升在段内各项之间平等分摊（对所有先后顺序取平均），各项相加等于这一段的提升；
+          每一段内各项措施不分先后：这一段的提升在段内各项之间平等分摊（对所有先后顺序取平均），各项相加等于这一段的提升；先做的一段算在现状上，所以这里的数和结论表里不分先后的“贡献”不同；
           {stages.segments.length === 3
             ? "后一段在前面各段全部做完的基础上算"
             : "系统级在组件级全部做完的基础上算"}
@@ -1259,7 +1260,7 @@ function PathSection() {
             </i>
           </span>
           <span role="columnheader" className="is-num">
-            {staged ? "提升" : "这一步"}
+            {staged ? "段内分摊" : "这一步"}
           </span>
           <span role="columnheader" className="is-num">
             累计可用度
@@ -1662,6 +1663,25 @@ function InteractionSection() {
     standaloneSum = analysis.contributions.items
       .filter((c) => c.enabled)
       .reduce((sum, c) => sum + c.standalone, 0),
+    // 可用度上是负收益的措施：看它换来了什么。把中断换成降级运行的措施（换路重传、降 lane 这类）
+    // 让中断变少、MTBF 变长，代价是降级期间的性能损失——这是取舍，不是白做。
+    negativeRole = (id: string): { tone: Tone; text: string; note: string } => {
+      const ids = new Set(enabled.map((m) => m.id)),
+        withIt = assess(model, applyMeasures(model, ids)).system;
+      ids.delete(id);
+      const withoutIt = assess(model, applyMeasures(model, ids)).system;
+      return withIt.mtbfHours > withoutIt.mtbfHours * 1.05
+        ? {
+            tone: "warn",
+            text: "换中断次数",
+            note: `其余措施都在时，它让可用度略低，但中断间隔（MTBF）从 ${duration(withoutIt.mtbfHours)} 拉长到 ${duration(withIt.mtbfHours)}：它把中断换成了降级运行，降级期间的性能损失比一次恢复的停顿还多。要不要做，看更看重可用度还是少中断`,
+          }
+        : {
+            tone: "bad",
+            text: "负收益",
+            note: "其余措施都在时，加上它系统可用度反而更低",
+          };
+    },
     // 每项措施的定位：单独做、分摊、最后加三个数放在一起看，它是独立的、被别人削弱的，还是靠别人放大的
     roles = analysis.contributions.items
       .filter((c) => c.enabled)
@@ -1675,11 +1695,7 @@ function InteractionSection() {
             : null,
           role: { tone: Tone; text: string; note: string } =
             c.marginal < -1e-4
-              ? {
-                  tone: "bad",
-                  text: "负收益",
-                  note: "其余措施都在时，加上它系统可用度反而更低",
-                }
+              ? negativeRole(c.id)
               : c.marginal < c.standalone * 0.6 - 1e-4
                 ? {
                     tone: "warn",
@@ -1870,12 +1886,37 @@ const sweetText: Record<SweetSpot["position"], { tone: Tone; text: string }> = {
  * 设计甜点：稳健目标 = 目标 + 窗口余量；每个参数的达标线、甜点和计划各在哪里，
  * 方案整体还能打几折，以及没到甜点时还要补什么。
  */
+/** 稳健余量是哪来的，一句话。 */
+const marginSourceText = (robust: RobustMargin) => {
+  const pp = (value: number) => points(value).replace("+", "");
+  if (robust.source === "custom") return "手动设定";
+  const found = [
+    robust.window !== undefined && `窗口波动需要 ${pp(robust.window)}`,
+    robust.inputs !== undefined && `输入不确定性需要 ${pp(robust.inputs)}`,
+  ].filter(Boolean);
+  return robust.source === "default"
+    ? `允许损失的 20%、不超过 1 pp` +
+        (found.length
+          ? `；仿真显示${found.join("、")}，都在其内`
+          : "；还没有仿真结果")
+    : robust.source === "window"
+      ? "取自仿真：窗口波动需要这么多"
+      : "取自仿真：输入不确定性需要这么多";
+};
+/** 全页统一的稳健余量：“哪些必须做”和“设计甜点”用同一个。 */
+function useRobustMargin() {
+  const { model, verification, stale } = useWorkbench();
+  return useMemo(
+    () => robustMarginOf(model, stale ? null : verification),
+    [model, verification, stale],
+  );
+}
+
 function SweetSection() {
-  const { model, analysis, verification, stale, update } = useWorkbench(),
-    measured = !stale && verification?.design.robustMargin !== undefined,
-    [custom, setCustom] = useState<number | null>(null),
-    margin =
-      custom ?? (measured ? verification!.design.robustMargin! : ROBUST_MARGIN);
+  const { model, analysis, update } = useWorkbench(),
+    robust = useRobustMargin(),
+    custom = robust.source === "custom",
+    margin = robust.margin;
   const result = useMemo(
     () => ({
       spots: sweetSpots(model, margin),
@@ -1889,17 +1930,26 @@ function SweetSection() {
       () => sweetRoute(model, margin, { stretch }),
       [model, margin, stretch],
     );
+  // 路线只盯可用度；走完之后中断间隔变成多少，一并给出来
+  const routeMtbf = useMemo(() => {
+    if (!route.moves.length) return null;
+    const next = { ...model, measures: route.measures };
+    return {
+      from: analysis.design.system.mtbfHours,
+      to: assess(next, applyMeasures(next)).system.mtbfHours,
+    };
+  }, [model, route, analysis]);
   const { spots, joint } = result;
   if (!spots.length) return null;
   const target = joint.target,
     design = analysis.design.system.availability,
     text = (spot: SweetSpot, value: number) =>
       spot.op === "reduce"
-        ? "降低 " + percent(value, 0)
+        ? "降低 " + ratio(value)
         : spot.op === "subtract"
           ? "减少 " + formatParam(spot.param, value)
           : isRatio(spot.param)
-            ? Number((value * 100).toFixed(1)) + "%"
+            ? ratio(value)
             : formatParam(spot.param, value),
     moveText = moveValueText,
     kinds: Record<SweetMove["kind"], string> = {
@@ -1944,13 +1994,7 @@ function SweetSection() {
         <label className="rw-inline-field">
           <span>
             稳健余量
-            <small>
-              {custom !== null
-                ? "手动设定"
-                : measured
-                  ? "取自独立验证"
-                  : "未运行验证，暂取 1 pp"}
-            </small>
+            <small>{marginSourceText(robust)}</small>
           </span>
           <NumberField
             label="稳健余量（百分点）"
@@ -1961,8 +2005,18 @@ function SweetSection() {
             digits={2}
             suffix="pp"
             width={110}
-            onCommit={(value) => setCustom(value)}
+            onCommit={(value) =>
+              update((d) => void (d.scenario.robustMargin = value))
+            }
           />
+          {custom && (
+            <button
+              className="rw-link"
+              onClick={() => update((d) => void delete d.scenario.robustMargin)}
+            >
+              恢复默认
+            </button>
+          )}
         </label>
       </div>
       <p className="rw-lead">
@@ -2055,6 +2109,17 @@ function SweetSection() {
                   <>
                     {summary}之后仍有 <b>{percent(route.availability)}</b>
                     ，不低于稳健目标。
+                    {routeMtbf &&
+                      Math.abs(routeMtbf.to / routeMtbf.from - 1) > 0.05 && (
+                        <>
+                          {" "}
+                          这条路线只看可用度：照此收回，中断间隔会从{" "}
+                          {duration(routeMtbf.from)}
+                          {routeMtbf.to < routeMtbf.from ? "缩短" : "变"}到{" "}
+                          <b>{duration(routeMtbf.to)}</b>
+                          ，对中断次数另有要求时不能照搬。
+                        </>
+                      )}
                   </>
                 ) : (
                   "余量不大，没有可以整项去掉或明显放宽的参数。"
@@ -2101,7 +2166,15 @@ function SweetSection() {
                               ? "按计划值启用"
                               : "不做"}
                       </td>
-                      <td className="is-num">{points(move.gain)}</td>
+                      <td className="is-num">
+                        {points(move.gain)}
+                        {move.kind === "remove" &&
+                          move.gain > NEGLIGIBLE_DROP && (
+                            <small className="rw-focus-min">
+                              它把中断换成降级运行，去掉后可用度略高、中断更多
+                            </small>
+                          )}
+                      </td>
                       <td className="is-num">{percent(running[i])}</td>
                     </tr>
                   ))}
@@ -2205,8 +2278,12 @@ function SweetSection() {
         })}
       </div>
       <p className="rw-hint">
-        每一行把这项措施的主要参数从“不改”推到理想极限，其余措施保持计划值：系统刚好达到目标的位置是达标线，达到稳健目标的位置是甜点，黑色竖线是计划。计划落在红色段是欠设计；落在黄色段说明达标但经不起波动；落在绿色段的起点附近就是甜点，再往右是余量，可以按成本决定是否放宽。“够不着”表示单靠这一个参数做到极限也到不了稳健目标，要靠补措施。稳健余量取自独立验证：要让规定比例的周都达标，均值需要高出目标多少（均值减去相应分位数）；没有验证结果时暂取
-        1 个百分点，可在右上角改。“再加码 10%”是在计划的基础上再往极限走 10%
+        每一行把这项措施的主要参数从“不改”推到理想极限，其余措施保持计划值：系统刚好达到目标的位置是达标线，达到稳健目标的位置是甜点，黑色竖线是计划。计划落在红色段是欠设计；落在黄色段说明达标但经不起波动；落在绿色段的起点附近就是甜点，再往右是余量，可以按成本决定是否放宽。“够不着”表示单靠这一个参数做到极限也到不了稳健目标，要靠补措施。稳健余量三者取大：允许损失的
+        20%（不超过 1
+        个百分点）、仿真里窗口波动需要的（均值减规定比例对应的分位数）、输入不确定性需要的（方案值减输入浮动时的第
+        5 百分位）；后两项要先运行第 4
+        步的仿真验证。也可以在右上角手动设定，“哪些必须做”用的是同一个余量。“再加码
+        10%”是在计划的基础上再往极限走 10%
         的改进程度能多拿多少，用来比较往哪个参数上加码最值。
       </p>
     </section>
@@ -2216,6 +2293,7 @@ function SweetSection() {
 /** 结论：重点做哪几项、每项做到什么程度。 */
 function FocusSection() {
   const { model, analysis } = useWorkbench(),
+    robust = useRobustMargin(),
     { recommendation, baseline } = analysis;
   // 评估的对象是当前启用的这组措施；一项都没启用时才看推荐补充的那几项
   const ids = useMemo(() => {
@@ -2230,7 +2308,7 @@ function FocusSection() {
       share: share.values,
       exact: share.exact,
       minimum: minimumDegrees(model, ids),
-      need: new Map(necessity(model, ids).map((n) => [n.id, n])),
+      need: new Map(necessity(model, ids, robust.margin).map((n) => [n.id, n])),
       availability: createEvaluator(model)(new Set(ids)),
       // 先做这组里的组件级措施（升 MTBF）时的状态，以及全部做完时的状态
       component: assess(
@@ -2248,7 +2326,7 @@ function FocusSection() {
       ).system,
       all: assess(model, applyMeasures(model, new Set(ids))).system,
     };
-  }, [model, ids]);
+  }, [model, ids, robust.margin]);
   if (!ids.length) return null;
   const target = model.scenario.target,
     met = result.availability >= target,
@@ -2261,15 +2339,54 @@ function FocusSection() {
     // 只改检查点公共开销的措施：算在系统级里，但它不改单次损失，单独点出来
     overheadOnly = rows.filter((m) => pathStageOf(m) === "overhead"),
     must = rows.filter((m) => result.need.get(m.id)!.must),
-    spare = rows.length - must.length,
     reasonCount = (reason: Necessity["reason"]) =>
       rows.filter((m) => result.need.get(m.id)!.reason === reason).length,
     // 去掉后仍达标、但留不足稳健余量的
     thin = reasonCount("robust"),
-    marginText = points(ROBUST_MARGIN).replace("+", ""),
+    marginText = points(robust.margin).replace("+", ""),
     mustOnly = must.length
       ? createEvaluator(model)(new Set(must.map((m) => m.id)))
       : baseline.system.availability,
+    // 启用了但每个参数都和现状一样的措施：算在项数里，但不产生收益
+    idle = new Set(
+      rows
+        .filter(
+          (m) =>
+            Math.abs(result.share.get(m.id)!) < 1e-9 &&
+            Math.abs(result.need.get(m.id)!.drop) < 1e-9,
+        )
+        .map((m) => m.id),
+    ),
+    // 去掉后可用度反而略高的措施：它拿一点可用度换更少的中断
+    trade = rows.filter(
+      (m) =>
+        result.need.get(m.id)!.reason === "none" &&
+        result.need.get(m.id)!.drop < -NEGLIGIBLE_DROP,
+    ),
+    plain = rows.filter(
+      (m) =>
+        result.need.get(m.id)!.reason === "none" &&
+        !trade.includes(m) &&
+        !idle.has(m.id),
+    ).length,
+    // 单独去掉仍留有稳健余量的（不算参数与现状相同的）
+    slack = rows.filter(
+      (m) => result.need.get(m.id)!.reason === "margin" && !idle.has(m.id),
+    ).length,
+    mtbfWithout = (id: string) =>
+      assess(
+        model,
+        applyMeasures(model, new Set(ids.filter((other) => other !== id))),
+      ).system.mtbfHours,
+    restText = [
+      plain > 0 && `${plain} 项去掉后几乎不变`,
+      trade.length > 0 &&
+        `${trade.map((m) => `“${m.name}”`).join("、")}是拿一点可用度换更少的中断`,
+      idle.size > 0 &&
+        `${[...idle].map((id) => `“${rows.find((m) => m.id === id)!.name}”`).join("、")}的参数与现状相同、不产生收益`,
+    ]
+      .filter(Boolean)
+      .join("，"),
     pending = rows.filter((m) => !m.enabled).length;
   return (
     <section className="rw-card" aria-label="重点措施结论">
@@ -2306,15 +2423,20 @@ function FocusSection() {
                     ? `其中 ${must.length - thin} 项去掉后跌破目标，${thin} 项去掉后虽然达标、但留不足稳健余量`
                     : "去掉其中任何一项都留不足稳健余量")
                 : `逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项都会跌破目标`) +
-              (reasonCount("margin")
-                ? `；其余 ${reasonCount("margin")} 项单独去掉仍留有稳健余量，可作为余量`
+              (slack
+                ? `；其余 ${slack} 项单独去掉仍留有稳健余量，可作为余量`
                 : "") +
-              (reasonCount("none")
-                ? `；${reasonCount("margin") ? "另" : "其余"} ${reasonCount("none")} 项去掉后几乎不变`
+              (restText
+                ? `；${slack ? "另外" : "其余"}${/^\d/.test(restText) ? " " : ""}${restText}`
                 : "") +
               "。"
             : `这组措施做足也还差 ${((target - result.availability) * 100).toFixed(2)} pp，没有余量。逐项去掉重新评估：${must.length} 项必须做，去掉其中任何一项差距都会拉大` +
-              (spare ? `；其余 ${spare} 项去掉后几乎不变。` : "。"))}
+              (restText
+                ? `；其余${/^\d/.test(restText) ? " " : ""}${restText}。`
+                : "。"))}
+        {must.length === 0 &&
+          met &&
+          `按稳健目标（目标之上留 ${marginText} 余量）逐项去掉重新评估：没有哪一项单独去掉会让方案掉到稳健目标以下${restText ? `（${restText}）` : ""}。每一项单独看都可以省，但不能同时省：能同时收回多少，见下面“设计甜点”里的路线。`}
         {must.length > 0 && must.length < rows.length && (
           <>
             只做必须做的这 {must.length} 项可到 <b>{percent(mustOnly)}</b>
@@ -2380,14 +2502,31 @@ function FocusSection() {
                     )}
                   </td>
                   <td>
-                    {need.reason === "none" ? (
+                    {idle.has(measure.id) ? (
+                      <span className="rw-muted">
+                        参数与现状相同，不产生收益
+                      </span>
+                    ) : need.reason === "none" &&
+                      need.drop < -NEGLIGIBLE_DROP ? (
+                      <>
+                        <span className="rw-muted">换更少的中断</span>
+                        <small className="rw-focus-min">
+                          去掉后可用度高 {points(-need.drop).replace("+", "")}
+                          ，但中断间隔从 {duration(
+                            result.all.mtbfHours,
+                          )} 缩短到 {duration(mtbfWithout(measure.id))}
+                        </small>
+                      </>
+                    ) : need.reason === "none" ? (
                       <span className="rw-muted">去掉后几乎不变</span>
                     ) : need.reason === "margin" ? (
                       <>
                         <span className="rw-muted">可作为余量</span>
                         <small className="rw-focus-min">
                           去掉后 {percentAgainst(need.without, target)}
-                          ，仍留有稳健余量
+                          {need.drop < -NEGLIGIBLE_DROP
+                            ? `，比现在还高：它拿一点可用度换更少的中断（中断间隔 ${duration(mtbfWithout(measure.id))} → ${duration(result.all.mtbfHours)}）`
+                            : "，仍留有稳健余量"}
                         </small>
                       </>
                     ) : (
@@ -2397,9 +2536,10 @@ function FocusSection() {
                           去掉后 {percentAgainst(need.without, target)}（
                           {points(-need.drop)}）
                           {need.reason === "robust" && "，留不足稳健余量"}
-                          {minimum !== null &&
+                          {need.reason !== "robust" &&
+                            minimum !== null &&
                             minimum !== undefined &&
-                            minimum > 1e-6 && (
+                            minimum >= 0.05 && (
                               <>
                                 ；至少兑现 {percent(minimum, 0)}
                                 {base !== null &&
@@ -2439,7 +2579,7 @@ function FocusSection() {
         优先级按 Shapley
         贡献从大到小排列，各项贡献相加等于这组措施的总提升。“是否必须做”由逐项重新评估得到：只去掉这一项、其余照做，看系统可用度掉到多少，对照稳健目标（目标之上留
         {" " + marginText + " "}
-        余量，用来覆盖窗口之间的波动）判断。这组措施能达标时，去掉后跌破目标的必须做；去掉后虽然达标、但留不足稳健余量的也必须做（方案本身就没有多出稳健余量时，下降不到
+        余量，用来覆盖窗口之间的波动和输入的不确定性）判断。这组措施能达标时，去掉后跌破目标的必须做；去掉后虽然达标、但留不足稳健余量的也必须做（方案本身就没有多出稳健余量时，下降不到
         0.05 pp
         的不算）；去掉后仍留有稳健余量的可作为余量。“至少兑现”是其余各项按计划兑现时，这一项的效果最少兑现多少仍能达标，比例越接近
         100%
@@ -2936,19 +3076,19 @@ function ScaleCurves({ plain = false }: { plain?: boolean }) {
 /** 路线或建议里一个动作的取值写法。 */
 const moveValueText = (move: SweetMove, value: number) =>
   move.op === "reduce"
-    ? "降低 " + percent(value, 0)
+    ? "降低 " + ratio(value)
     : move.op === "subtract"
       ? "减少 " + formatParam(move.param!, value)
       : isRatio(move.param!)
-        ? Number((value * 100).toFixed(1)) + "%"
+        ? ratio(value)
         : formatParam(move.param!, value);
 
 /** 一个参数取值的写法：按比例降低写百分数，其余按参数类型。 */
 const effectValueText = (effect: MeasureEffect, value: number) =>
   effect.op === "reduce"
-    ? percent(value, 0)
+    ? ratio(value)
     : isRatio(effect.param)
-      ? Number((value * 100).toFixed(1)) + "%"
+      ? ratio(value)
       : formatParam(effect.param, value);
 
 /**

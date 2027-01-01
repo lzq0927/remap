@@ -228,6 +228,8 @@ export function systemStageValues(
                 (sum, mode) =>
                   sum +
                   (rates.get(mode.id) ?? 0) *
+                    // 被无感恢复接住的那部分不进恢复链
+                    (1 - (mode.quiet?.success ?? 0)) *
                     (ladderOutcomes(mode).find((o) => o.level === level)
                       ?.reach ?? 0),
                 0,

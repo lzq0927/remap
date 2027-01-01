@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,11 +27,14 @@ export function NumberField({
   factor = 1,
   width,
   disabled,
+  grouped,
 }: {
   value: number;
   onCommit: (value: number) => void;
   label: string;
   suffix?: string;
+  /** 不在编辑时按千分位显示（如 500,000）；聚焦后变回纯数字方便修改。 */
+  grouped?: boolean;
   min?: number;
   max?: number;
   /** 显示的最多小数位。 */
@@ -37,12 +47,33 @@ export function NumberField({
   const shown = String(Number((value * factor).toFixed(digits)));
   const [draft, setDraft] = useState(shown),
     [invalid, setInvalid] = useState(false),
+    // 输入超出范围被改写时的提示：显示几秒后自己消失
+    [note, setNote] = useState<{ text: string; x: number; y: number }>(),
+    [focused, setFocused] = useState(false),
+    box = useRef<HTMLSpanElement>(null),
     editing = useRef(false);
   useEffect(() => {
     if (!editing.current) setDraft(shown);
   }, [shown]);
+  useEffect(() => {
+    if (!note) return;
+    const clear = () => setNote(undefined),
+      timer = window.setTimeout(clear, 6000);
+    // 提示按输入框当时的位置摆放，页面一滚动就对不上了，直接收起
+    window.addEventListener("scroll", clear, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("scroll", clear, true);
+    };
+  }, [note]);
+  const display = (stored: number) =>
+      Number((stored * factor).toFixed(digits)).toLocaleString("zh-CN", {
+        maximumFractionDigits: digits,
+      }),
+    unit = suffix ? (suffix === "%" ? "%" : " " + suffix) : "";
   const commit = () => {
     editing.current = false;
+    setFocused(false);
     const parsed = Number(draft.replace(/,/g, "").trim());
     if (draft.trim() === "" || !Number.isFinite(parsed)) {
       setDraft(shown);
@@ -52,21 +83,46 @@ export function NumberField({
     const next = Math.min(max, Math.max(min, parsed / factor));
     setInvalid(false);
     setDraft(String(Number((next * factor).toFixed(digits))));
+    if (next !== parsed / factor && box.current) {
+      const at = box.current.getBoundingClientRect(),
+        range =
+          Number.isFinite(min) && Number.isFinite(max)
+            ? `${display(min)} – ${display(max)}${unit}`
+            : Number.isFinite(min)
+              ? `不小于 ${display(min)}${unit}`
+              : `不大于 ${display(max)}${unit}`;
+      setNote({
+        text: `超出范围，已改为 ${display(next)}${unit}（允许 ${range}）`,
+        x: Math.max(8, Math.min(at.left, window.innerWidth - 300)),
+        y: at.bottom + 4,
+      });
+    } else setNote(undefined);
     if (next !== value) onCommit(next);
   };
   return (
     <span
+      ref={box}
       className={"rw-field" + (invalid ? " is-invalid" : "")}
       style={width ? { width } : undefined}
     >
       <input
         aria-label={label}
         inputMode="decimal"
-        value={draft}
+        value={
+          grouped && !focused && draft.trim() !== "" && Number.isFinite(+draft)
+            ? (+draft).toLocaleString("zh-CN", {
+                maximumFractionDigits: digits,
+              })
+            : draft
+        }
         disabled={disabled}
         onFocus={(e) => {
           editing.current = true;
-          e.currentTarget.select();
+          setFocused(true);
+          const input = e.currentTarget;
+          // 千分位要先换回纯数字再全选
+          if (grouped) window.requestAnimationFrame(() => input.select());
+          else input.select();
         }}
         onChange={(e) => {
           setDraft(e.target.value);
@@ -87,6 +143,14 @@ export function NumberField({
         }}
       />
       {suffix && <span className="rw-field-suffix">{suffix}</span>}
+      <span
+        className="rw-field-note"
+        role="status"
+        aria-live="polite"
+        style={note ? { left: note.x, top: note.y } : undefined}
+      >
+        {note?.text}
+      </span>
     </span>
   );
 }
@@ -280,15 +344,19 @@ export function Fold({
   title,
   children,
   multi = false,
+  id,
 }: {
   title: string;
   children: ReactNode;
   /** 里面放了几节：各节保留自己的小标题，之间用分隔线隔开。 */
   multi?: boolean;
+  /** 页面别处要直接展开这一节时用（openFold）。 */
+  id?: string;
 }) {
   const [opened, setOpened] = useState(false);
   return (
     <details
+      id={id}
       className={"rw-disclosure is-fold" + (multi ? " is-multi" : "")}
       onToggle={(e) => {
         if (e.currentTarget.open) setOpened(true);
@@ -301,6 +369,56 @@ export function Fold({
       <div className="rw-disclosure-body">{opened && children}</div>
     </details>
   );
+}
+
+/** 展开某个折叠节并滚动到它，焦点落在它的标题上。 */
+export function openFold(id: string) {
+  const fold = document.getElementById(id) as HTMLDetailsElement | null;
+  if (!fold) return;
+  fold.open = true;
+  fold.scrollIntoView({ block: "start", behavior: "smooth" });
+  fold.querySelector("summary")?.focus({ preventScroll: true });
+}
+
+/**
+ * 弹出层的焦点：打开时焦点进到弹出层里（里面已有自动聚焦的输入框就不动），
+ * Tab 只在弹出层内循环，关闭后焦点回到打开它的那个控件。
+ */
+function useModalFocus() {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const layer = ref.current,
+      opener = document.activeElement as HTMLElement | SVGElement | null;
+    if (layer && !layer.contains(document.activeElement)) layer.focus();
+    const trap = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !layer) return;
+      const items = [
+        ...layer.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter(
+        (item) =>
+          !item.hasAttribute("disabled") && item.getClientRects().length > 0,
+      );
+      if (!items.length) return;
+      const first = items[0],
+        last = items[items.length - 1],
+        inside = layer.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", trap);
+    return () => {
+      document.removeEventListener("keydown", trap);
+      if (opener && opener.isConnected && "focus" in opener) opener.focus();
+    };
+  }, []);
+  return ref;
 }
 
 function useEscape(onClose: () => void) {
@@ -327,11 +445,14 @@ export function Drawer({
   children: ReactNode;
   footer?: ReactNode;
 }) {
-  const id = useId();
+  const id = useId(),
+    layer = useModalFocus();
   useEscape(onClose);
   return (
     <div className="rw-overlay" onMouseDown={onClose}>
       <aside
+        ref={layer}
+        tabIndex={-1}
         className="rw-drawer"
         role="dialog"
         aria-modal="true"
@@ -370,11 +491,14 @@ export function Dialog({
   children: ReactNode;
   footer: ReactNode;
 }) {
-  const id = useId();
+  const id = useId(),
+    layer = useModalFocus();
   useEscape(onClose);
   return (
     <div className="rw-overlay is-centered" onMouseDown={onClose}>
       <section
+        ref={layer}
+        tabIndex={-1}
         className="rw-dialog"
         role="dialog"
         aria-modal="true"
@@ -420,14 +544,28 @@ export function useTooltip() {
   const show = (x: number, y: number, content: ReactNode) =>
       setTip({ x, y, content }),
     hide = () => setTip(null);
+  // 量出提示框的实际大小再摆位置：默认在指针右上方，碰到视口右边改到左侧，碰到上边改到下方
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !tip) return;
+    const w = el.offsetWidth,
+      h = el.offsetHeight,
+      vw = document.documentElement.clientWidth,
+      vh = window.innerHeight;
+    let left = tip.x + 14;
+    if (left + w > vw - 8) left = tip.x - 14 - w;
+    let top = tip.y - 12 - h;
+    if (top < 8) top = tip.y + 18;
+    el.style.left = Math.max(8, Math.min(left, vw - w - 8)) + "px";
+    el.style.top = Math.max(8, Math.min(top, vh - h - 8)) + "px";
+  });
   const node = tip && (
     <div
+      ref={box}
       className="rw-tooltip"
       role="tooltip"
-      style={{
-        left: Math.min(tip.x + 14, window.innerWidth - 300),
-        top: Math.max(8, tip.y - 12),
-      }}
+      style={{ transform: "none" }}
     >
       {tip.content}
     </div>

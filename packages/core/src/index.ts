@@ -19,6 +19,8 @@ export * from "./topology";
 export * from "./topology-scenario";
 export * from "./scales";
 export * from "./measure-audit";
+export * from "./provenance";
+export * from "./references";
 
 /** 一次算出四步工作台需要的全部解析结果。 */
 export function analyze(model: CoreModel) {
@@ -51,3 +53,6 @@ export function analyze(model: CoreModel) {
   };
 }
 export type Analysis = ReturnType<typeof analyze>;
+export * from "./uncertainty";
+export * from "./stats";
+export * from "./checkpoint";

@@ -35,6 +35,7 @@ import {
 import { diagramSlotNames, wording } from "./names";
 import { useWorkbench } from "./Workbench";
 import MeasureDialog from "./MeasureDialog";
+import Sources from "./Sources";
 import { LadderEditor } from "./RecoveryChain";
 import {
   blankMode,
@@ -56,24 +57,33 @@ import {
 } from "./format";
 import { Dialog, DurationField, NumberField, TextField, Toggle } from "./ui";
 
-type Tab = "modes" | "measures" | "modules";
+export type LibraryTab = "modes" | "measures" | "modules" | "sources";
+type Tab = LibraryTab;
 
-/** 基础库配置：架构模块、故障模式库、可靠性措施库三张表，四步共用。 */
+/** 基础库配置：架构模块、故障模式库、可靠性措施库三张表，加上各项输入的出处，四步共用。 */
 export default function Library({
   title,
   onBack,
+  tab,
+  onTab,
+  sourceQuery,
 }: {
   title: string;
   onBack: () => void;
+  tab: Tab;
+  onTab: (tab: Tab) => void;
+  /** 打开“数据来源”时预先填好的搜索词。 */
+  sourceQuery?: string;
 }) {
   const { model, update } = useWorkbench(),
-    [tab, setTab] = useState<Tab>("modes"),
+    setTab = onTab,
     [error, setError] = useState(""),
     fileInput = useRef<HTMLInputElement>(null);
-  const tabs: [Tab, string, number][] = [
+  const tabs: [Tab, string, number | null][] = [
     ["modes", "故障模式库", model.modes.length],
     ["measures", "可靠性措施库", model.measures.length],
     ["modules", "架构模块", model.modules.length],
+    ["sources", "数据来源", null],
   ];
   const importFile = async (file: File) => {
     setError("");
@@ -116,7 +126,7 @@ export default function Library({
         <div>
           <h1>基础库配置</h1>
           <p>
-            架构模块、故障模式和可靠性措施是四个步骤共用的三张表。这里的修改立即生效，并随任务保存。
+            架构模块、故障模式和可靠性措施是四个步骤共用的三张表；每一项输入是哪来的，在“数据来源”里查。这里的修改立即生效，并随任务保存。
           </p>
         </div>
         <div className="rw-library-actions">
@@ -182,13 +192,14 @@ export default function Library({
             onClick={() => setTab(id)}
           >
             {name}
-            <small>{count}</small>
+            {count !== null && <small>{count}</small>}
           </button>
         ))}
       </div>
       {tab === "modes" && <ModeLibrary />}
       {tab === "measures" && <MeasureLibrary />}
       {tab === "modules" && <ModuleLibrary />}
+      {tab === "sources" && <Sources query={sourceQuery} />}
     </div>
   );
 }

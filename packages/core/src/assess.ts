@@ -137,11 +137,28 @@ function indexChanges(model: CoreModel) {
   return { perMode, overhead, reserve };
 }
 
+/**
+ * 这个参数是不是一个“现状没在用”的恢复级别（或无感恢复分支）上的时间或损失：
+ * 现状成功率为 0 时，这一级的耗时、失败耗时和期间损失只是占位，没有实际含义。
+ */
+function unusedLevelField(mode: FaultMode, param: MeasureParam) {
+  const [level, field] = param.split(".") as [string, string | undefined];
+  if (!field || field === "success") return false;
+  if (isQuietParam(param)) return !(mode.quiet && mode.quiet.success > 0);
+  const step = mode.ladder[level as RecoveryLevel];
+  return !!step && step.success <= 0 && !step.gate;
+}
+
 function resolveParam(
   list: Change[],
   enabled: ReadonlySet<string>,
   param: MeasureParam,
   base: number,
+  /**
+   * 现状没在用的级别上的时间或损失：直接取措施给的值，不按适用比例折算。
+   * 适用比例只折算成功率——“一半的故障能这样恢复”，而不是“恢复得快一倍”。
+   */
+  fresh = false,
 ) {
   if (!list.length) return base;
   const up = higherIsBetter(param);
@@ -155,7 +172,7 @@ function resolveParam(
     if ((c.op === "set" || c.op === "subtract") && enabled.has(c.id)) {
       const target =
           c.op === "subtract" ? Math.max(0, base - c.value) : c.value,
-        candidate = base + c.share * (target - base);
+        candidate = fresh ? target : base + c.share * (target - base);
       assigned =
         assigned === null
           ? candidate
@@ -186,7 +203,8 @@ const enabledSet = (model: CoreModel) =>
 
 /**
  * 把启用的措施作用到基线参数上。结果与措施顺序无关：
- * 每项措施先算出“完全适用时”的目标值，再按适用比例在现值与目标值之间折算；
+ * 每项措施先算出“完全适用时”的目标值，再按适用比例在现值与目标值之间折算
+ * （现状没在用的恢复级别，只折算成功率，耗时和期间损失直接取目标值）；
  * 同一参数的“设为”及“从现状减少”取改善最大的一项，多项“降低”按剩余比例连乘
  * （检出率作用在漏检率上），“增加”逐项累加。
  */
@@ -219,6 +237,7 @@ export function applyMeasures(
             enabled,
             param,
             readParam(mode, param),
+            unusedLevelField(mode, param),
           ),
         );
         const relay = relayField(param),
@@ -288,7 +307,13 @@ export function createEvaluator(model: CoreModel) {
         writeParam(
           resolved,
           param,
-          resolveParam(list, enabled, param, readParam(mode, param)),
+          resolveParam(
+            list,
+            enabled,
+            param,
+            readParam(mode, param),
+            unusedLevelField(mode, param),
+          ),
         );
         const relay = relayField(param),
           base = relay && mode.ladder[relay.level].relay;
@@ -364,6 +389,45 @@ export function recoveryRoute(ladder: Ladder): RouteStep[] {
       successTo: step.then === "next" ? next : -1,
       failTo,
     };
+  });
+}
+
+export interface ChainIssue {
+  modeId: string;
+  name: string;
+  /** open：一种恢复方式都没有；forced：最后一级的成功率不到 100%，计算时按必定成功处理。 */
+  kind: "open" | "forced";
+  level?: RecoveryLevel;
+  success?: number;
+}
+/**
+ * 恢复链有没有兜底：每种会发生的故障，最后都应当有一级必定能恢复（通常是人工恢复）。
+ * 没有的话，计算只能把最后一级当作必定成功（或者干脆不计恢复损失），结果偏乐观，需要提示出来。
+ */
+export function chainIssues(
+  modes: readonly (ChainParameters & {
+    id: string;
+    name: string;
+    fit: number;
+  })[],
+): ChainIssue[] {
+  return modes.flatMap((mode): ChainIssue[] => {
+    if (mode.fit <= 0 || (mode.quiet?.success ?? 0) >= 1) return [];
+    const route = recoveryRoute(mode.ladder);
+    if (!route.length)
+      return [{ modeId: mode.id, name: mode.name, kind: "open" }];
+    const last = route[route.length - 1];
+    return last.step.success < 1
+      ? [
+          {
+            modeId: mode.id,
+            name: mode.name,
+            kind: "forced",
+            level: last.level,
+            success: last.step.success,
+          },
+        ]
+      : [];
   });
 }
 

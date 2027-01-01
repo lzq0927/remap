@@ -1,10 +1,16 @@
 import {
+  applyMeasures,
+  assess,
+  checkpointAdvice,
   faultKindNames,
   isRatioParam,
   isScenarioParam,
   makeLadder,
+  modelAtScale,
   readParam,
   recoveryLevels,
+  syncTopology,
+  topologyCounts,
   type CoreModel,
   type FaultMode,
   type Measure,
@@ -13,7 +19,7 @@ import {
   type RecoveryLevel,
 } from "../../../../packages/core/src/index";
 import { recoveryLevelNames, measureParamNames } from "./names";
-import { duration, fit, percent } from "./format";
+import { duration, fit, percent, percentAgainst, scale } from "./format";
 
 export const newId = (prefix: string) =>
   prefix +
@@ -207,3 +213,72 @@ export const ladderText = (mode: FaultMode) => {
     )
     .join(" → ");
 };
+
+/**
+ * 检查点间隔的对照：现在的保存间隔与 Young/Daly 一阶最优相差两成以上时给一句话，否则不说。
+ * state 取“现状”或“改进后”（第 3 步方案生效后）的故障率和恢复参数。
+ */
+export function checkpointNote(
+  model: CoreModel,
+  state: "baseline" | "design" = "design",
+) {
+  const advice = checkpointAdvice(
+    model,
+    state === "baseline" ? applyMeasures(model, new Set()) : undefined,
+  );
+  if (!advice) return null;
+  const { intervalHours: now, optimumHours: best } = advice;
+  if (!(now > 0) || !(best > 0) || Math.max(now / best, best / now) <= 1.2)
+    return null;
+  return `按 Young/Daly 一阶公式，这个故障率下开销最小的保存间隔约 ${duration(best)}；现在是 ${duration(now)}（保存开销与回滚重算合计 ${percent(advice.currentCost)} → ${percent(advice.optimumCost)}）。`;
+}
+
+/**
+ * 同一套故障库和所选方案放到“规模—目标”对照里的其他规模档，各自的现状、改进后和目标。
+ * 组网口径按档位换超节点数；其余按卡数换规模。只用已有的评估函数，不另设算法。
+ */
+export function otherTiers(model: CoreModel) {
+  const current = model.topology
+    ? topologyCounts(model.topology).nominalCards
+    : model.scenario.cards;
+  return [...model.scenario.targetCurve]
+    .filter((point) => point.cards !== current)
+    .sort((a, b) => a.cards - b.cards)
+    .map((point) => {
+      let scaled: CoreModel;
+      if (model.topology) {
+        scaled = structuredClone(model);
+        scaled.topology!.supernodes = Math.max(
+          1,
+          Math.round(
+            (scaled.topology!.supernodesPerTier * point.cards) / 10000,
+          ),
+        );
+        syncTopology(scaled);
+      } else scaled = modelAtScale(model, point.cards);
+      const target = scaled.scenario.target,
+        baseline = assess(scaled, applyMeasures(scaled, new Set())).system
+          .availability,
+        design = assess(scaled).system.availability;
+      return {
+        cards: point.cards,
+        name: scale(point.cards) + (model.topology ? "档" : ""),
+        target,
+        baseline,
+        design,
+        met: design >= target,
+      };
+    });
+}
+/** 所选方案在哪些其他规模档没有达标：一句话；都达标时返回 null。 */
+export function otherTierNote(model: CoreModel) {
+  const missed = otherTiers(model).filter((tier) => !tier.met);
+  return missed.length
+    ? `同一套方案放到其他规模档还不达标：${missed
+        .map(
+          (tier) =>
+            `${tier.name}改进后 ${percentAgainst(tier.design, tier.target)}，目标 ${percent(tier.target)}`,
+        )
+        .join("；")}。`
+    : null;
+}

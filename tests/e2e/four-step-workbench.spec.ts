@@ -230,7 +230,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 达标提示只写结论和余量，不再罗列“只去掉其中一项仍能达标”的措施
   await expect(advice).not.toContainText("只去掉其中一项仍能达标");
   await expect(advice).not.toContainText("不能同时去掉多项");
-  await expect(advice).toContainText("下一步用独立仿真验证");
+  await expect(advice).toContainText("下一步用仿真验证");
   await expect(advice.getByRole("button", { name: "采用建议" })).toHaveCount(0);
   // 组合收益：两段内各项不分先后，平等分摊这一段的提升；小字写对哪些对象、故障模式生效
   const path = page.getByRole("region", { name: "组合收益路径" });
@@ -579,7 +579,7 @@ test("四步工作台：分配、评估、设计、验证共用一份模型并�
   // 第 4 步：独立仿真，结果按任务保存
   await page.getByRole("button", { name: "下一步：机制验证" }).click();
   await page.getByLabel("指定随机种子（用于复现）").check();
-  await page.getByRole("button", { name: "运行独立验证" }).click();
+  await page.getByRole("button", { name: "运行仿真验证" }).click();
   const verdict = page.getByRole("region", { name: "验证结论" });
   await expect(verdict).toContainText("随机种子 20261117", { timeout: 30000 });
   await expect(page.getByRole("region", { name: "逐项判定" })).toContainText(

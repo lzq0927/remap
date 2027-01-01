@@ -2,11 +2,14 @@ import { useState } from "react";
 import { Play, RefreshCw } from "lucide-react";
 import {
   auditLibraryMeasures,
+  originKindNames,
   type SimulationSummary,
+  type UncertaintyResult,
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
 import { count, duration, hours, percent, points, scale } from "./format";
 import { Disclosure, NumberField, Status, useTooltip, type Tone } from "./ui";
+import { OriginChip } from "./Sources";
 
 const tones: Record<"pass" | "warn" | "fail", Tone> = {
   pass: "good",
@@ -14,12 +17,12 @@ const tones: Record<"pass" | "warn" | "fail", Tone> = {
   fail: "bad",
 };
 const verdictText = {
-  pass: ["验证通过", "独立仿真确认所选设计达到目标，各项判定全部通过。"],
+  pass: ["验证通过", "仿真确认所选设计达到目标，各项判定全部通过。"],
   warn: [
     "数值达标，仍有待确认项",
     "仿真结果没有否定这套设计，但下面标出的事项需要在交付前确认。",
   ],
-  fail: ["验证未通过", "所选设计在独立仿真中没有达到要求，请回到第 3 步调整。"],
+  fail: ["验证未通过", "所选设计在仿真中没有达到要求，请回到第 3 步调整。"],
 } as const;
 
 export default function StepVerify() {
@@ -42,6 +45,24 @@ export default function StepVerify() {
     (issue) => model.measures.find((m) => m.id === issue.id)?.enabled,
   );
   const stale = parametersChanged || invalidRecovery;
+  // 备卡冗余和公共开销按占比给预算。方案的可用度高于目标时运行时间更长，同样的占比折成小时会略多，不算超出
+  const uptimeOf = (system: { availability: number; overhead?: number }) =>
+      model.scenario.hours * system.availability,
+    overheadShare =
+      analysis.design.system.overheadLossHours /
+      (analysis.design.system.overheadLossHours +
+        uptimeOf(analysis.design.system)),
+    budgetShare =
+      analysis.allocation.overheadLossHours /
+      (analysis.allocation.overheadLossHours +
+        model.scenario.hours * model.scenario.target),
+    overheadNote =
+      overheadShare <= budgetShare + 1e-6
+        ? analysis.design.system.overheadLossHours >
+          analysis.allocation.overheadLossHours * 1.0001
+          ? `占比 ${percent(overheadShare)}，不高于预算的 ${percent(budgetShare)}；方案可用度高于目标、运行时间更长，折成小时略多`
+          : `占比 ${percent(overheadShare)}，在预算内`
+        : `占比 ${percent(overheadShare)}，高于预算的 ${percent(budgetShare)}`;
 
   return (
     <div className="rw-stack">
@@ -52,9 +73,9 @@ export default function StepVerify() {
       )}
       <section className="rw-card rw-verify-run" aria-label="运行验证">
         <div>
-          <h2>独立仿真</h2>
+          <h2>蒙特卡洛仿真</h2>
           <p className="rw-hint">
-            前三步用的是解析公式。这里换一种方法：逐个模拟故障的发生、检出和恢复，重复很多个评估窗口，看所选设计在随机波动下能否达标。
+            前三步用的是解析公式。这里换一种算法：逐个模拟故障的发生、检出和恢复，重复很多个评估窗口，看所选设计在随机波动下能否达标；再把输入按来源的可靠程度上下浮动，看结论稳不稳。
           </p>
         </div>
         <div className="rw-verify-controls">
@@ -115,7 +136,7 @@ export default function StepVerify() {
             ) : (
               <Play size={16} aria-hidden />
             )}
-            {verifying ? "正在仿真…" : result ? "重新验证" : "运行独立验证"}
+            {verifying ? "正在仿真…" : result ? "重新验证" : "运行仿真验证"}
           </button>
         </div>
       </section>
@@ -176,7 +197,11 @@ export default function StepVerify() {
             <div className="rw-stat">
               <span>达到目标的窗口</span>
               <strong>{percent(result.design.passRatio, 1)}</strong>
-              <small>要求不低于 {percent(model.scenario.passRatio, 0)}</small>
+              <small>
+                要求不低于 {percent(model.scenario.passRatio, 0)}
+                {result.design.passInterval &&
+                  ` · 95% 区间 ${percent(result.design.passInterval[0], 1)}–${percent(result.design.passInterval[1], 1)}`}
+              </small>
             </div>
             <div className="rw-stat">
               <span>较差的窗口（第 5 百分位）</span>
@@ -275,11 +300,16 @@ export default function StepVerify() {
               <p className="rw-hint">
                 每根柱子是可用度落在该区间的窗口数。多数窗口的损失是很多次小故障相加，所以主体接近正态（虚线是按主体的中位数和标准差画的正态参考）。
                 {result.design.histogramTail > 0 &&
-                  `整体不是正态：有 ${result.design.histogramTail} 个窗口（${percent(result.design.histogramTail / result.design.trials, 1)}）落在主体的左边界以外，最低 ${percent(result.design.min)}，画成最左边那根斜纹柱。它们通常是这一周遇到了漏检的静默故障或亚健康，一次就丢掉几个到几十个小时。只看主体会觉得“基本都在目标以上”，达标比例要把这根斜纹柱和目标线左边的柱子一起算，所以是 ${percent(result.design.passRatio, 1)}；这条长尾也把均值（${percent(result.design.mean)}）拉到中位数（${percent(result.design.p50)}）以下。`}
-                系统 MTBF 仿真值 {duration(result.design.mtbfHours)}
-                ，单次等效损失 {duration(
-                  result.design.mttrHours,
-                )}，每个窗口平均 {count(result.design.events, 1)} 次故障。
+                  `另有 ${result.design.histogramTail} 个窗口（${percent(result.design.histogramTail / result.design.trials, 1)}）低于 ${percent(result.design.histogram[0].from)}，最低 ${percent(result.design.min)}，合成最左边那根斜纹柱：通常是这一周遇到了漏检的静默故障或亚健康，一次就丢掉几个到几十个小时。` +
+                    (result.design.mean < result.design.p50
+                      ? `这条长尾把均值（${percent(result.design.mean)}）拉到中位数（${percent(result.design.p50)}）以下。`
+                      : "")}
+                系统 MTBF 仿真值 {duration(result.design.mtbfHours)}（解析{" "}
+                {duration(analysis.design.system.mtbfHours)}），单次等效损失{" "}
+                {duration(result.design.mttrHours)}（解析{" "}
+                {duration(analysis.design.system.mttrHours)}
+                ），每个窗口平均 {count(result.design.events, 1)}{" "}
+                次打断任务的故障。单次损失里偶尔有几十小时的长尾，仿真值会随种子上下浮动。
               </p>
             </section>
             <section className="rw-card" aria-label="逐项判定">
@@ -308,6 +338,13 @@ export default function StepVerify() {
               )}
             </section>
           </div>
+
+          {result.uncertainty && (
+            <UncertaintyCard
+              result={result.uncertainty}
+              sampling={result.design.interval}
+            />
+          )}
 
           <section className="rw-card" aria-label="各模块预算核验">
             <h2>各模块预算核验</h2>
@@ -363,7 +400,7 @@ export default function StepVerify() {
                     <td className="is-num">
                       {hours(analysis.allocation.overheadLossHours)}
                     </td>
-                    <td />
+                    <td className="rw-hint">{overheadNote}</td>
                   </tr>
                 </tbody>
               </table>
@@ -377,33 +414,38 @@ export default function StepVerify() {
           <ol>
             <li>
               <p>
-                <strong>为什么需要独立验证。</strong>
-                解析公式给出的是长期平均值。实际考核看的是一个个有限的窗口：故障次数有多有少，一次漏检的静默故障可能吃掉大半个窗口。仿真不使用解析公式，直接模拟事件过程，可以检验平均值，也能给出窗口之间的波动。
+                <strong>为什么还要仿真。</strong>
+                解析公式给出的是长期平均值。实际考核看的是一个个有限的窗口：故障次数有多有少，一次漏检的静默故障可能吃掉大半个窗口。仿真逐个模拟事件过程，既核对平均值有没有算错，也给出窗口之间的波动。
               </p>
             </li>
             <li>
               <p>
                 <strong>仿真怎么做。</strong>
-                故障按各模式的事件率随机到达（指数间隔）；每次故障按检出率随机决定是否检出；恢复时间取指数分布，回滚重算取均匀分布，漏检损失取指数分布；窗口结束时截断尚未完成的恢复。现状和设计后使用不同的随机数流，每次验证默认更换随机种子。
-                每个窗口从健康状态开始，长达48小时的漏检分支会有截尾效应，现状窗口均值可高于稳态解析值。解析与仿真共用故障假设；当前是等效损失更新过程，未显式模拟停机期间的并发故障、备用耗尽和共因。
+                故障按各模式的事件率随机到达（指数间隔）；每次故障按检出率随机决定是否检出；恢复时间取指数分布，回滚重算取均匀分布，漏检后的发现时间取指数分布。时间连续推进，再按窗口切开：一个窗口末尾没做完的恢复顺延到下一个窗口，正式计数前先空跑两个窗口，所以窗口平均值可以直接和解析值比。现状和设计后使用不同的随机数流，每次验证默认更换随机种子。
               </p>
             </li>
             <li>
               <p>
-                <strong>五项判定。</strong>① 仿真均值的 95%
-                置信区间下限不低于目标；② 达到目标的窗口比例不低于要求；③
-                仿真与解析结果的偏差在容差内（3 倍标准误与 0.5
-                个百分点中较大者）；④ 各模块的仿真损失不超过第 1
-                步的分配预算（仿真损失是有限个窗口的平均，只有比预算高出 1.96
-                个标准误以上才算超出）；⑤
-                所选措施都有实测证据。前四项是数值判定，第五项提醒：仿真只能证明“参数成立时可以达标”。
-                设有固定域约束时，还分别检查五规模系统目标和各固定域独立目标。系统总体达标但部件超预算时，保留待确认项，不能据此称全部分配要求均通过。
+                <strong>它检验了什么，没检验什么。</strong>
+                仿真和解析公式共用同一套输入和恢复路径，检验的是公式有没有算错、窗口波动有多大，属于校核（verification）。模型与现网是否相符（确认，validation）要拿实测的中断次数和损失时间来比，目前还没有做。仿真也没有模拟停机期间的并发故障、备用耗尽和共因故障；故障间隔取指数分布是简化，长期平均不受影响，窗口波动会受影响。
               </p>
             </li>
             <li>
               <p>
-                <strong>没有覆盖的不确定性。</strong>
-                置信区间只反映随机抽样误差，不包含故障率和恢复参数本身不准带来的误差。参数来自先验或设计假设时，结论应随实测数据更新。
+                <strong>逐项判定。</strong>① 仿真均值的 95%
+                置信区间下限不低于目标；② 达到目标的窗口比例不低于要求（比例的
+                Wilson 区间下限低于要求时提示待确认）；③
+                现状和设计后的仿真均值与解析值的偏差都在抽样误差之内（3
+                个标准误）；④ 各模块的仿真损失不超过第 1
+                步的分配预算（只有比预算高出 1.96 个标准误以上才算超出）；⑤
+                所选措施都有实测证据。前四项是数值判定，第五项提醒：仿真只能说明“参数成立时可以达标”。
+                设有固定域约束时，还分别检查五规模系统目标和各固定域独立目标。
+              </p>
+            </li>
+            <li>
+              <p>
+                <strong>输入不准的影响。</strong>
+                仿真的置信区间只反映抽样误差。输入本身不准带来的误差另算：每个输入乘一个随机系数，浮动幅度按它的来源类型取（给定的小，反推和假设的大），全部输入同时浮动后用解析公式重算，得到可用度的区间和达标概率。浮动幅度是约定，不是统计出来的；参数有了实测数据后，把来源改成“实测”，区间会相应收窄。
               </p>
             </li>
           </ol>
@@ -437,8 +479,13 @@ function PassBar({
     >
       <p>
         <b>{percent(summary.passRatio, 1)}</b> 的窗口达到目标（{pass} / {trials}
-        ），要求不低于 {percent(required, 0)}。未达到的 {trials - pass} 个里，
-        {inside} 个在主体里、{outside} 个落在主体左边界以外的长尾上。
+        ），要求不低于 {percent(required, 0)}。
+        {trials - pass > 0 &&
+          (inside > 0 && outside > 0
+            ? `未达到的 ${trials - pass} 个里，${inside} 个在主体里、${outside} 个落在左侧的长尾上。`
+            : outside > 0
+              ? `未达到的 ${outside} 个都落在左侧的长尾上。`
+              : `未达到的 ${inside} 个都在主体里。`)}
       </p>
       <div className="rw-passbar-track">
         <i className="is-pass" style={{ width: share(pass) }} />
@@ -450,11 +497,19 @@ function PassBar({
       </div>
       <div className="rw-legend">
         <span className="rw-key is-pass" />
-        达到目标 {percent(pass / trials, 1)}
-        <span className="rw-key is-miss" />
-        未达到（主体内）{percent(inside / trials, 1)}
-        <span className="rw-key is-tail" />
-        未达到（长尾）{percent(outside / trials, 1)}
+        达到目标 {count(pass)} 个
+        {inside > 0 && (
+          <>
+            <span className="rw-key is-miss" />
+            未达到（主体内）{count(inside)} 个
+          </>
+        )}
+        {outside > 0 && (
+          <>
+            <span className="rw-key is-tail" />
+            未达到（长尾）{count(outside)} 个
+          </>
+        )}
       </div>
     </div>
   );
@@ -492,7 +547,8 @@ function Histogram({
     low = Math.min(first, target),
     high = Math.max(summary.max, target),
     pad = (high - low) * 0.04 || 0.001,
-    from = Math.max(0, low - pad),
+    // 有长尾柱时横轴从主体左边界起，刻度和那根柱子的“低于 x”对得上
+    from = tail > 0 && first <= target ? first : Math.max(0, low - pad),
     to = Math.min(1, high + pad),
     x = (value: number) => left + ((value - from) / (to - from)) * plotWidth,
     // 正态参考：按主体的中位数和标准差，换算成每一箱的期望窗口数
@@ -530,7 +586,7 @@ function Histogram({
         {tail > 0 && (
           <>
             <span className="rw-key is-tail" />
-            主体左边界以外的长尾
+            左侧长尾（合成一根）
           </>
         )}
         {reference && (
@@ -698,5 +754,121 @@ function niceStep(peak: number) {
   return Math.max(
     1,
     (ratio <= 1 ? 1 : ratio <= 2 ? 2 : ratio <= 5 ? 5 : 10) * power,
+  );
+}
+
+const spreadText = (value: number) => "±" + Math.round(value * 100) + "%";
+
+/** 输入不确定性：输入按来源类型浮动时，可用度落在哪个区间、达标概率多大、最敏感的是哪几项。 */
+function UncertaintyCard({
+  result,
+  sampling,
+}: {
+  result: UncertaintyResult;
+  sampling: [number, number];
+}) {
+  const { showSources } = useWorkbench(),
+    { design, baseline, target } = result,
+    low = Math.min(...result.drivers.map((d) => d.low), design.p05, target),
+    high = Math.max(...result.drivers.map((d) => d.high), design.p95, target),
+    pad = (high - low) * 0.06 || 0.001,
+    from = low - pad,
+    to = high + pad,
+    at = (value: number) => ((value - from) / (to - from)) * 100 + "%",
+    weak = result.byKind
+      .filter(
+        (k) =>
+          k.kind === "derived" || k.kind === "assumed" || k.kind === "none",
+      )
+      .reduce((sum, k) => sum + k.share, 0),
+    kinds = [...new Set(Object.entries(result.spreads).map(([, v]) => v))].sort(
+      (a, b) => a - b,
+    );
+  return (
+    <section className="rw-card" aria-label="输入不确定性">
+      <div className="rw-card-head">
+        <h2>输入不准对结论影响多大</h2>
+        <button className="rw-source-link" onClick={() => showSources()}>
+          各项输入的来源
+        </button>
+      </div>
+      <p className="rw-lead">
+        把 {result.inputs} 组输入同时上下浮动（幅度按来源类型取），重算{" "}
+        {count(result.samples)} 次：设计后可用度有 90% 的把握落在{" "}
+        <b>
+          {percent(design.p05)} – {percent(design.p95)}
+        </b>
+        ，达到目标 {percent(target)} 的概率{" "}
+        <b>{percent(result.passProbability, 0)}</b>
+        。作为对照，上面仿真的置信区间（{percent(sampling[0])} –{" "}
+        {percent(sampling[1])}）只反映抽样误差。现状相应落在{" "}
+        {percent(baseline.p05)} – {percent(baseline.p95)}。
+      </p>
+      <div
+        className="rw-tornado"
+        role="img"
+        aria-label="对设计后可用度影响最大的输入"
+      >
+        <div className="rw-tornado-axis">
+          <span />
+          <div>
+            <i className="is-target" style={{ left: at(target) }}>
+              <em>目标 {percent(target)}</em>
+            </i>
+            <i className="is-nominal" style={{ left: at(design.nominal) }}>
+              <em>方案 {percent(design.nominal)}</em>
+            </i>
+          </div>
+        </div>
+        {result.drivers
+          .filter((d) => d.high - d.low >= 0.00005)
+          .map((driver) => (
+            <div key={driver.id} className="rw-tornado-row">
+              <span title={driver.label}>
+                {driver.label}
+                <small>
+                  <OriginChip kind={driver.kind} /> {spreadText(driver.spread)}
+                </small>
+              </span>
+              <div>
+                <i className="is-target" style={{ left: at(target) }} />
+                <i
+                  className="is-nominal"
+                  style={{ left: at(design.nominal) }}
+                />
+                <b
+                  className={driver.low < target ? "is-cross" : ""}
+                  style={{
+                    left: at(driver.low),
+                    width: `calc(${at(driver.high)} - ${at(driver.low)})`,
+                  }}
+                />
+                <small style={{ left: at(driver.high) }}>
+                  {percent(driver.low)} – {percent(driver.high)}
+                </small>
+              </div>
+            </div>
+          ))}
+      </div>
+      <p className="rw-hint">
+        每一行是只把这一项输入推到浮动范围两端、其余不动时，设计后可用度的变化范围；越靠上影响越大。
+        {weak > 0.005 &&
+          `结论的波动里约 ${percent(weak, 0)} 来自反推或假设的输入——优先把最靠上的几项换成实测数据。`}
+        浮动幅度（{kinds.map(spreadText).join("、")}）：
+        {(
+          Object.entries(result.spreads) as [
+            keyof typeof originKindNames | "none",
+            number,
+          ][]
+        )
+          .filter(([kind]) => result.byKind.some((k) => k.kind === kind))
+          .map(
+            ([kind, value]) =>
+              `${kind === "none" ? "未登记" : originKindNames[kind]} ${spreadText(value)}`,
+          )
+          .join("，")}
+        。这些幅度是约定，不是统计出来的；比例类参数浮动的是差的那一部分（失败率、漏检率）。
+      </p>
+    </section>
   );
 }

@@ -1,21 +1,39 @@
 import { useMemo, useState } from "react";
-import { measureScaleStudy } from "../../../../packages/core/src/index";
+import {
+  layerOf,
+  measureCategoryNames,
+  measureScaleStudy,
+} from "../../../../packages/core/src/index";
 import { measureCurveSvg } from "./measure-curve";
 import { useWorkbench } from "./Workbench";
-import { percent, points, hours, scale } from "./format";
+import { percent, percentAgainst, points, hours, scale } from "./format";
 
 export default function MeasureScaleCharts() {
   const { model, analysis } = useWorkbench(),
     [direction, setDirection] = useState("all"),
     [expanded, setExpanded] = useState(false);
   const study = useMemo(() => measureScaleStudy(model), [model]);
-  const filtered = study.measures.filter(
-    (m) => direction === "all" || m.direction === direction,
-  );
+  // 排序和标题里的“单项收益”看当前任务的规模；当前规模不在五档里时看最接近的一档
+  const focus = study.rows.reduce(
+      (best, row, index) =>
+        Math.abs(row.cards - model.scenario.cards) <
+        Math.abs(study.rows[best].cards - model.scenario.cards)
+          ? index
+          : best,
+      0,
+    ),
+    focusName = scale(study.rows[focus].cards);
+  const filtered = study.measures
+    .filter((m) => direction === "all" || m.direction === direction)
+    .sort(
+      (a, b) =>
+        b.points[focus].gainPp - a.points[focus].gainPp ||
+        a.id.localeCompare(b.id),
+    );
   return (
     <section className="rw-card" aria-label="逐措施跨规模收益">
       <div className="rw-card-head">
-        <h2>逐措施跨规模收益 · 按50万卡单项增益排序</h2>
+        <h2>每项措施在不同规模下单独值多少 · 按{focusName}的收益排序</h2>
         <label className="rw-inline-select">
           <span>显示</span>
           <select
@@ -24,22 +42,23 @@ export default function MeasureScaleCharts() {
             onChange={(e) => setDirection(e.target.value)}
           >
             <option value="all">全部措施</option>
-            <option value="mtbf">组件级（提升MTBF）</option>
-            <option value="mttr">系统级（降低MTTR）</option>
+            <option value="mtbf">组件级（让故障更少）</option>
+            <option value="mttr">系统级（让每次损失更小）</option>
           </select>
         </label>
       </div>
-      <p className="rw-hint">{study.basis}</p>
+      <p className="rw-hint">
+        每条曲线只启用这一项措施，其余保持现状；阴影是它单独带来的可用度提升，各项之间有重叠，不能相加。只降故障率的措施另列“按现状的恢复方式和运行时间能避免的部件损失”：故障少了运行时间变长，剩下的故障暴露得更多，所以它比整系统的净收益略大。
+      </p>
       {study.mtbfOnly.ids.length > 0 && (
         <div className="rw-note" aria-label="仅MTBF措施收益">
           <b>
-            仅启用已选的 {study.mtbfOnly.ids.length}{" "}
-            项降FIT措施，保持现状恢复链：
+            只做已选的 {study.mtbfOnly.ids.length}{" "}
+            项降故障率措施、恢复方式保持现状：
           </b>
-          50万卡可用度 {percent(study.mtbfOnly.baseline)} →{" "}
-          {percent(study.mtbfOnly.availability)}， 整系统净减损{" "}
-          {hours(study.mtbfOnly.savedHours)}/周。
-          MTBF组Shapley只分摊这一增益，不包含任何MTTR改进。
+          {scale(study.mtbfOnly.cards)}可用度 {percent(study.mtbfOnly.baseline)}{" "}
+          → {percent(study.mtbfOnly.availability)}，每周少损失{" "}
+          {hours(study.mtbfOnly.savedHours)}。
         </div>
       )}
       <div className="rw-table-wrap">
@@ -48,25 +67,26 @@ export default function MeasureScaleCharts() {
             <tr>
               <th>规模</th>
               <th>可用度目标</th>
-              <th>周损失预算</th>
+              <th>每周允许损失</th>
               <th>现状</th>
-              <th>所选组合</th>
-              <th>解析判断</th>
+              <th>所选方案</th>
+              <th>是否达标</th>
             </tr>
           </thead>
           <tbody>
             {study.rows.map((r) => (
               <tr key={r.cards}>
                 <th>{scale(r.cards)}</th>
-                <td>{percent(r.target, 4)}</td>
+                <td>{percent(r.target)}</td>
                 <td>{hours(r.targetLossHours)}</td>
                 <td>
                   {percent(r.baseline)} / {hours(r.baselineLossHours)}
                 </td>
                 <td>
-                  {percent(r.combination)} / {hours(r.combinationLossHours)}
+                  {percentAgainst(r.combination, r.target)} /{" "}
+                  {hours(r.combinationLossHours)}
                 </td>
-                <td>{r.met ? "达标，待独立仿真" : "未达标"}</td>
+                <td>{r.met ? "达标" : "未达标"}</td>
               </tr>
             ))}
           </tbody>
@@ -74,6 +94,7 @@ export default function MeasureScaleCharts() {
       </div>
       {(expanded ? filtered : filtered.slice(0, 6)).map((m, i) => {
         const last = m.points.at(-1)!,
+          at = m.points[focus],
           contribution = analysis.contributions.items.find(
             (c) => c.id === m.id,
           );
@@ -85,47 +106,51 @@ export default function MeasureScaleCharts() {
           >
             <h3>
               {i + 1}. {m.name}{" "}
-              <span>{m.direction === "mtbf" ? "提升MTBF" : "降低MTTR"}</span>
+              <span>
+                {layerOf(m.category) === "component"
+                  ? "组件级"
+                  : "系统级 · " + measureCategoryNames[m.category]}
+              </span>
             </h3>
             <p>
-              50万卡单项收益 <b>{points(last.gainPp / 100)}</b> · 整系统净减损{" "}
-              <b>{hours(last.savedHours)}/周</b>
-              {last.fixedExposureSavedHours !== null && (
+              {focusName}只做这一项：<b>{points(at.gainPp / 100)}</b>
+              ，每周少损失 <b>{hours(at.savedHours)}</b>
+              {at.fixedExposureSavedHours !== null && (
                 <>
                   {" "}
-                  · 按现状恢复链与运行暴露避免的部件损失{" "}
-                  <b>{hours(last.fixedExposureSavedHours)}/周</b>
+                  · 按现状的恢复方式和运行时间，避免的部件损失{" "}
+                  <b>{hours(at.fixedExposureSavedHours)}</b>
                 </>
               )}
             </p>
             <p>
               {m.mtbfOnlyShapleyPp !== null && (
                 <>
-                  50万卡MTBF组Shapley：{points(m.mtbfOnlyShapleyPp / 100)}
-                  （所有MTTR候选关闭）；{" "}
+                  只在已选的降故障率措施之间分摊（{scale(study.mtbfOnly.cards)}
+                  ）：{points(m.mtbfOnlyShapleyPp / 100)}；{" "}
                 </>
               )}
-              {scale(model.scenario.cards)}全方案Shapley（含MTTR交互）：
+              在当前方案的全部措施之间分摊（{scale(model.scenario.cards)}）：
               {m.enabled
                 ? points(contribution?.shapley ?? 0)
-                : "未纳入当前组合"}
+                : "没有纳入当前方案"}
             </p>
             <div
               className="rw-scale-curve"
               dangerouslySetInnerHTML={{ __html: measureCurveSvg(m) }}
             />
             <details>
-              <summary>查看五个规模的准确数值</summary>
+              <summary>五个规模的数值</summary>
               <table className="rw-table">
                 <thead>
                   <tr>
                     <th>规模</th>
-                    <th>仅优化该项可用度</th>
-                    <th>周损失</th>
-                    <th>增益pp</th>
-                    <th>整系统净减损</th>
+                    <th>只做这一项的可用度</th>
+                    <th>每周损失</th>
+                    <th>提升</th>
+                    <th>每周少损失</th>
                     {last.fixedExposureSavedHours !== null && (
-                      <th>现状暴露下避免部件损失</th>
+                      <th>按现状运行时间避免的部件损失</th>
                     )}
                   </tr>
                 </thead>
@@ -133,9 +158,9 @@ export default function MeasureScaleCharts() {
                   {m.points.map((p) => (
                     <tr key={p.cards}>
                       <td>{scale(p.cards)}</td>
-                      <td>{percent(p.availability, 4)}</td>
+                      <td>{percent(p.availability)}</td>
                       <td>{hours(p.lossHours)}</td>
-                      <td>{p.gainPp.toFixed(4)}</td>
+                      <td>{points(p.gainPp / 100)}</td>
                       <td>{hours(p.savedHours)}</td>
                       {p.fixedExposureSavedHours !== null && (
                         <td>{hours(p.fixedExposureSavedHours)}</td>
@@ -150,7 +175,7 @@ export default function MeasureScaleCharts() {
       })}
       {filtered.length > 6 && (
         <button className="rw-button" onClick={() => setExpanded(!expanded)}>
-          {expanded ? "收起" : `展开全部${filtered.length}项措施曲线`}
+          {expanded ? "收起" : `展开全部 ${filtered.length} 项措施的曲线`}
         </button>
       )}
     </section>

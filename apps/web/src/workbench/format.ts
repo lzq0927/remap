@@ -13,6 +13,9 @@ export const percent = (value: number, digits?: number) => {
     precision++;
   return (value * 100).toFixed(precision) + "%";
 };
+/** 比例参数（降低比例、成功率）：最多两位小数，末尾的 0 不写，不把 98.63% 写成 99%。 */
+export const ratio = (value: number) =>
+  Number.isFinite(value) ? Number((value * 100).toFixed(2)) + "%" : "—";
 /** 和目标比高低时用：两位小数下与目标看不出差别、实际又不相等时，加位到能看出高低为止（最多四位）。 */
 export const percentAgainst = (value: number, target: number) => {
   let digits = 2;
@@ -29,11 +32,25 @@ export const points = (value: number, digits = 2) =>
   (value >= 0 ? "+" : "−") + Math.abs(value * 100).toFixed(digits) + " pp";
 export const hours = (value: number) => {
   if (!Number.isFinite(value)) return "—";
-  // 不到 0.01 小时的预算（如单独指定很高目标的模块）保留三位有效数字，避免显示成 0
-  if (Math.abs(value) > 0 && Math.abs(value) < 0.01)
-    return Number(value.toPrecision(3)) + " h";
+  // 不到 0.01 小时的量（如单独指定很高目标的模块）保留两位有效数字，避免显示成 0
+  if (Math.abs(value) > 0 && Math.abs(value) < 0.00995)
+    return Number(value.toPrecision(2)) + " h";
   const digits = Math.abs(value) >= 100 ? 0 : Math.abs(value) >= 10 ? 1 : 2;
-  return value.toFixed(digits) + " h";
+  return count(value, digits) + " h";
+};
+/** “每个评估窗口”的量怎么称呼：窗口正好一周时说“每周”，否则说“每窗口”。 */
+export const perWindow = (windowHours: number) =>
+  Math.abs(windowHours - 168) < 1e-9 ? "每周" : "每窗口";
+/** 同上，用在“h/周”这类单位里。 */
+export const windowUnit = (windowHours: number) =>
+  Math.abs(windowHours - 168) < 1e-9 ? "周" : "窗口";
+/** 概率：非零但两位小数下显示成 0 的，写成“<0.01%”。 */
+export const probability = (value: number, digits = 2) => {
+  if (!Number.isFinite(value)) return "—";
+  const least = 10 ** -digits;
+  return value > 0 && value * 100 < least / 2
+    ? "<" + least.toFixed(digits) + "%"
+    : (value * 100).toFixed(digits) + "%";
 };
 export const count = (value: number, digits = 0) =>
   Number.isFinite(value)

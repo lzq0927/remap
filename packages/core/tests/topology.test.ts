@@ -223,11 +223,36 @@ describe("组网口径", () => {
     expect(measureAvailable(p16, next)).toBe(true);
     expect(next.enabled).toBe(true);
     expect(next.applicability).toBeCloseTo((22 * 56) / (22 * 56 + 32), 10);
-    // NVL72 一类：GPU 到 Leaf 的单链路换不了路，只有一半光链路带保护
+    // NVL72 一类（三层胖树）：GPU 到 Leaf 的单链路换不了路，上面两层可以——三分之二的光链路带保护
     const nvl = topologyScenario("nvl72", 1);
     expect(
       nvl.measures.find((m) => m.id === "link-protect")!.applicability,
-    ).toBeCloseTo(0.5, 10);
+    ).toBeCloseTo(2 / 3, 10);
+    // 用户自己关掉的，改组网数量之后不会被重新打开
+    const off = topologyScenario("pod72", 1),
+      guard = off.measures.find((m) => m.id === "link-protect")!;
+    guard.enabled = false;
+    off.topology!.supernodes *= 2;
+    syncTopology(off);
+    expect(guard.enabled).toBe(false);
+    expect(guard.applicability).toBe(1);
+  });
+
+  it("适用比例只折算成功率：一部分链路带保护，等于“带保护的那部分”和“不带保护的那部分”加权", () => {
+    // 同一个组网，把带保护的两层和不带保护的一层分成两个模型分别算，再按条数加权
+    const mixed = topologyScenario("nvl72", 1),
+      share = mixed.measures.find((m) => m.id === "link-protect")!
+        .applicability,
+      resolved = applyMeasures(mixed),
+      link = resolved.modes.find((m) => m.id === "link-fault")!,
+      all = topologyScenario("pod72", 1),
+      full = applyMeasures(all).modes.find((m) => m.id === "link-fault")!;
+    expect(share).toBeGreaterThan(0);
+    expect(share).toBeLessThan(1);
+    // 接住的比例按适用范围折算；接住之后的耗时和期间损失与完全适用时相同，不折算
+    expect(link.quiet!.success).toBeCloseTo(full.quiet!.success * share, 10);
+    expect(link.quiet!.hours).toBeCloseTo(full.quiet!.hours, 12);
+    expect(link.quiet!.impact).toBeCloseTo(full.quiet!.impact, 12);
   });
 
   it("换路重传与降 lane 归组件级、算作 MTBF 的补偿：接住的光链路故障不计故障次数，性能损失仍计入", () => {

@@ -665,6 +665,56 @@ export const topologySchema = z
   });
 export type Topology = z.infer<typeof topologySchema>;
 
+/**
+ * 数据的出处类别。每个输入都应当说得清是从哪来的：
+ * - given 用户给定：项目方直接给出的数，或由给定的数直接换算得到的；
+ * - measured 实测：现网或实验的实测数据；
+ * - public 公开资料：论文、厂商公开文档等，带参考文献；
+ * - library 基线库 / 机制库：平台内已有的基线故障库、基础机制和扩展机制库，属先验；
+ * - derived 反推：为了对上某个给定结果而反解出来的数，待核实；
+ * - assumed 假设：没有数据来源，按工程判断取的值。
+ */
+export const originKinds = [
+  "given",
+  "measured",
+  "public",
+  "library",
+  "derived",
+  "assumed",
+] as const;
+export type OriginKind = (typeof originKinds)[number];
+export const originKindNames: Record<OriginKind, string> = {
+  given: "用户给定",
+  measured: "实测",
+  public: "公开资料",
+  library: "基线库 / 机制库",
+  derived: "反推",
+  assumed: "假设",
+};
+export const originKindNotes: Record<OriginKind, string> = {
+  given: "项目方直接给出，或由给定的数直接换算得到",
+  measured: "现网或实验的实测数据",
+  public: "论文、厂商公开文档等公开资料，带参考文献",
+  library: "平台内已有的基线故障库、基础机制和扩展机制库，属先验",
+  derived: "为了对上某个给定结果而反解出来的数，待核实",
+  assumed: "没有数据来源，按工程判断取的值，待替换",
+};
+export const originSchema = z
+  .object({
+    kind: z.enum(originKinds),
+    /** 出处说明：谁在什么时候给的、取自哪里、怎么反推的。 */
+    note: z.string().max(800).default(""),
+    /** 给定、核对或登记的日期，YYYY-MM-DD。 */
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
+    /** 参考资料的标识（见 references）。 */
+    refs: z.array(z.string().trim().max(48)).max(8).default([]),
+  })
+  .strict();
+export type Origin = z.infer<typeof originSchema>;
+
 export const coreModelSchema = z
   .object({
     schemaVersion: z.literal(coreModelVersion),
@@ -696,6 +746,11 @@ export const coreModelSchema = z
         reserve: z.number().finite().min(0).max(0.9).default(0),
         /** 窗口达标比例要求：仿真窗口中达到目标的最低比例。 */
         passRatio: probability,
+        /**
+         * 手动设定的稳健余量（方案均值要高出目标多少才算稳）。不填时按规则取：
+         * 允许损失的 20%、不超过 1 个百分点；仿真验证后如果窗口波动或输入不确定性需要更多，取更大的。
+         */
+        robustMargin: z.number().finite().min(0).max(0.2).optional(),
       })
       .strict(),
     groups: z.array(groupSchema).min(1).max(24),
@@ -706,6 +761,24 @@ export const coreModelSchema = z
     requirements: requirementsSchema.optional(),
     topology: topologySchema.optional(),
     source: note,
+    /**
+     * 各输入的出处（可选）。键是输入的位置，如 scenario.target、mode:hbm-uce.fit、measure:hbm-ecc；
+     * 也可以按一类故障登记，如 modes:hard.coverage。怎么列出全部输入及其出处见 provenance()。
+     * 不影响数值结果，不计入模型指纹。
+     */
+    origins: z.record(z.string().max(120), originSchema).optional(),
+    /**
+     * 登记出处时各项输入的取值（键同 provenance() 的行；raw 用来比较，text 是给人看的写法）。
+     * 当前值与它不同，说明登记之后被改过：出处对应的是原值，界面上会标出来。
+     */
+    originValues: z
+      .record(
+        z.string().max(120),
+        z
+          .object({ raw: z.string().max(240), text: z.string().max(240) })
+          .strict(),
+      )
+      .optional(),
   })
   .strict()
   .superRefine((model, ctx) => {

@@ -39,6 +39,21 @@ it("工作台与离线报告共用一个双轴图，不执行用户输入的SVG�
   expect(svg).toContain("&lt;script&gt;");
   expect(svg).toContain("周损失＝168×(1−可用度)");
   const html = buildReport("测试导出", model, analyze(model), null);
-  expect(html.match(/<svg /g)).toHaveLength(study.measures.length);
-  expect(html).toContain(measureCurveSvg(study.measures[0]));
+  // 报告只画参考规模下单项增益看得出来的措施（两位小数下不是 0.00 pp）；
+  // 其余的不画曲线，但要在正文里点名，一项不丢
+  const shown = study.measures.filter(
+      (m) => Math.abs(m.points.at(-1)!.gainPp) >= 0.005,
+    ),
+    quiet = study.measures.filter((m) => !shown.includes(m));
+  expect(shown.length).toBeGreaterThan(0);
+  expect(html.match(/<svg /g)).toHaveLength(shown.length);
+  for (const m of shown) expect(html).toContain(measureCurveSvg(m));
+  for (const m of quiet) {
+    expect(html).not.toContain(measureCurveSvg(m));
+    expect(html).toContain(m.name);
+  }
+  if (quiet.length)
+    expect(html).toContain(
+      `下面只画单项增益看得出来的 ${shown.length} 项措施（共 ${study.measures.length} 项）`,
+    );
 });

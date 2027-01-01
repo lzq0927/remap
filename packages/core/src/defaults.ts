@@ -5,7 +5,9 @@ import {
   type FaultMode,
   type Measure,
   type MeasureEffect,
+  type Origin,
 } from "./model";
+import { bindOrigins, origin } from "./provenance";
 
 const seconds = (value: number) => value / 3600;
 
@@ -306,7 +308,7 @@ export function defaultMeasures(): Measure[] {
       ["aicore-sdc", "npu-core-fault"],
       // 用户确认做到 60%：推荐和甜点路线不再往上加码
       [effect("fit", "reduce", AICORE_SCREEN, AICORE_SCREEN)],
-      "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%（用户 2026-12-13 确认，推荐和甜点路线不再往上加码）。叠加在线压测的 10%，AICore 静默故障每运行一周的损失从约 15.2 小时降到约 5.5 小时；再往下靠系统级的“静默故障在线检测”（检出率提升和漏检后的定期校验）。同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断（约 58 次/周，同样消减 60%）：这样做完组件级 MTBF 从 17 分钟到 51 分钟（用户 2026-12-14 给定）；与 AICore 相关的占比 68% 由 51 分钟反推，待核实。",
+      "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%（用户 2026-12-13 确认，推荐和甜点路线不往上加码）。叠加在线压测的 10%，AICore 静默故障每运行一周的损失从约 15.2 小时降到约 5.5 小时；再往下靠系统级的“静默故障在线检测”（检出率提升和漏检后的定期校验）。同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断（约 58 次/周，同样消减 60%）：这样做完组件级 MTBF 从 17 分钟到 51 分钟（用户 2026-12-14 给定）；与 AICore 相关的占比 68% 由 51 分钟反推，待核实。",
       user,
     ),
     measure(
@@ -374,7 +376,7 @@ export function defaultMeasures(): Measure[] {
         effect("coverage", "set", 0.95, 0.95),
         effect("lateDetectHours", "set", 12),
       ],
-      "针对静默类故障，两部分能力算一项。在线检测：检出率从 90% 提到 95%，检测时间保持 10 秒，漏检分支减半；检出率做到 95% 为止，推荐和甜点路线不再往上加码。漏检后的定期校验（定期一致性校验与金标复算，用户 2026-12-14 确认并入本项）：漏检的静默故障从 48 小时后才被发现缩到 12 小时，12 小时为设计假设。两部分合起来漏检分支降到原来的八分之一：AICore 静默故障每运行一周的损失从组件级做完后的约 5.5 小时降到约 0.67 小时（按日历周计是 10.5 小时 → 0.65 小时）。",
+      "针对静默类故障，两部分能力算一项。在线检测：检出率从 90% 提到 95%，检测时间保持 10 秒，漏检分支减半；检出率做到 95% 为止，推荐和甜点路线不往上加码。漏检后的定期校验（定期一致性校验与金标复算，用户 2026-12-14 确认并入本项）：漏检的静默故障从 48 小时后才被发现缩到 12 小时，12 小时为设计假设。两部分合起来漏检分支降到原来的八分之一：AICore 静默故障每运行一周的损失从组件级做完后的约 5.5 小时降到约 0.67 小时（按日历周计是 10.5 小时 → 0.65 小时）。",
       {
         ...user,
         source: "用户方案（2026-12-13；2026-12-14 并入漏检后的定期校验）",
@@ -625,6 +627,277 @@ export function defaultMeasures(): Measure[] {
   ];
 }
 
+/** 基线故障库和机制库在仓库里的位置（见 references）。 */
+const LIB_BASELINE = "lib-baseline";
+const LIB_MECHANISMS = "lib-mechanisms";
+const given = (note: string, date?: string) => origin("given", note, date);
+const assumed = (note: string, date?: string) => origin("assumed", note, date);
+const derived = (note: string, date?: string) => origin("derived", note, date);
+const mechanism = (id: string, note = "", basic = false) =>
+  origin(
+    "library",
+    `取自${basic ? "基础机制" : "扩展机制库"} ${id}${note ? "；" + note : ""}`,
+    undefined,
+    [LIB_MECHANISMS],
+  );
+const unmeasured = (id: string) =>
+  origin(
+    "assumed",
+    `成功率没有实测，暂取 50%，请按故障注入结果替换（机制本身取自扩展机制库 ${id}）`,
+    undefined,
+    [LIB_MECHANISMS],
+  );
+
+/**
+ * 默认场景各项输入的出处。键的写法见 provenance.ts。
+ * 按一类登记的（modes:hard.* 等）对这一类故障都适用，个别故障不同的再单独登记。
+ */
+export function defaultOrigins(): Record<string, Origin> {
+  const prior = origin(
+      "library",
+      "其余中断类故障合计由给定占比扣出来（占全部故障约 19.8%，约 120 次/周）；在各模块之间怎么分，按 2026-10-14 基线故障库各对象 FIT 的相对构成折算，属先验，待实测校准",
+      "2026-10-14",
+      [LIB_BASELINE],
+    ),
+    slowSplit = assumed(
+      "光链路以外的亚健康合计占全部故障 2%（用户 2026-12-13 给定）；内部按性能异常 60%、网络异常 35%、散热异常 5% 拆分是假设，用户没有给",
+      "2026-12-13",
+    ),
+    site = assumed(
+      "示例假设：现状约 5 年一遇、一次全局掉电全集群停机、人工恢复 4 小时（可用度 99.991%）。用户只给了目标，现状请替换为机房供配电的实际运行记录",
+      "2026-12-13",
+    );
+  return {
+    // ---------- 场景与目标 ----------
+    "scenario.cards": given("50 万卡训练集群，周度用户场景", "2026-11-12"),
+    "scenario.hours": given(
+      "按周评估：一个窗口 168 小时，周度用户场景",
+      "2026-11-12",
+    ),
+    "scenario.targetCurve": given("用户给定：10 万卡 99%、50 万卡 95%"),
+    "scenario.overhead": given(
+      "CKPT 每 10 分钟保存一次、每次阻塞 4 秒（用户给出的现有措施），公共开销 = 4 ÷ 604 = 0.66%",
+      "2026-11-24",
+    ),
+    "scenario.reserve": given(
+      "为容错预留的备卡占比，现状约 13%（降级调度的颗粒度是 128 卡）",
+      "2026-12-13",
+    ),
+    "scenario.passRatio": given("单个窗口的达标比例要求 80%", "2026-12-13"),
+    "module:site-power.target": given(
+      "机房供配电目标 99.999%，用户确认",
+      "2026-12-13",
+    ),
+
+    // ---------- 故障率 ----------
+    "mode:optical-fault.fit": given(
+      "现状 MTBF 17 分钟（只数打断任务的故障，约 593 次/周）；中断类的光模块光链路故障占全部故障 51%，约 309 次/周，折合每卡 3673 FIT",
+      "2026-12-13",
+    ),
+    "mode:optical-slow.fit": given(
+      "光模块光链路故障合计 460 次/周、含亚健康（用户给定并再次确认）；扣掉打断任务的约 309 次，剩下约 151 次/周记为亚健康",
+      "2026-12-14",
+    ),
+    "mode:hbm-uce.fit": given(
+      "HBM 每卡 850 FIT，约 71 次/周（占全部故障约 11.8%）",
+      "2026-12-14",
+    ),
+    "mode:npu-core-fault.fit": derived(
+      "NPU 其余部分占全部故障 14%、约 85 次/周（用户 2026-12-13 给定，12-14 更正）；其中与 AICore 相关、压测能筛掉的占 68% 是反推的：由“做完组件级 MTBF 从 17 分钟到 51 分钟”（用户 2026-12-14 给定）解出，待核实",
+      "2026-12-14",
+    ),
+    "mode:npu-fault.fit": derived(
+      "NPU 其余部分约 85 次/周（用户给定）扣掉与 AICore 相关的 68%（反推，待核实）后剩下的 32%",
+      "2026-12-14",
+    ),
+    "mode:aicore-sdc.fit": given(
+      "静默故障占全部故障 1.4%（用户 2026-12-13 给定），其中 AICore 占 85%（2026-11-12 周度用户场景），约 7.2 次/周",
+      "2026-12-13",
+    ),
+    "mode:other-sdc.fit": given(
+      "静默故障占全部故障 1.4%（用户 2026-12-13 给定），其中非 AICore 的 15%（2026-11-12 周度用户场景）；归到哪个部件待补",
+      "2026-12-13",
+    ),
+    "mode:node-fault.fit": prior,
+    "mode:iod-fault.fit": prior,
+    "mode:fabric-fault.fit": prior,
+    "mode:storage-fault.fit": prior,
+    "mode:power-fault.fit": prior,
+    "mode:management-fault.fit": prior,
+    "mode:software-fault.fit": prior,
+    "mode:node-slow.fit": slowSplit,
+    "mode:net-slow.fit": slowSplit,
+    "mode:power-slow.fit": slowSplit,
+    // 机房级供电中断：故障率、检测、恢复、影响都是示例假设
+    "mode:site-power-outage": site,
+
+    // ---------- 检测 ----------
+    "modes:hard.coverage": given(
+      "中断类故障一定会被发现，检出率按 100% 计，用户确认；措施库里不设“故障检测”一项",
+      "2026-11-26",
+    ),
+    "modes:hard.detectHours": given(
+      "现有措施：中断类故障 10 秒内检出",
+      "2026-11-24",
+    ),
+    "modes:sdc.coverage": given(
+      "现有措施：静默故障在线检出率 90%",
+      "2026-11-24",
+    ),
+    "modes:sdc.detectHours": given("现有措施：检出的在 10 秒内", "2026-11-24"),
+    "modes:sdc.lateDetectHours": given(
+      "漏检的静默故障要到 48 小时后才被发现，期间的训练结果作废",
+      "2026-11-24",
+    ),
+    "modes:slow.coverage": given("亚健康检出率 0.8"),
+    "mode:node-slow.detectHours": given(
+      "性能异常的诊断现状是小时级；按 2 小时计是本模型取的值",
+      "2026-12-13",
+    ),
+    "mode:net-slow.detectHours": given("网络异常诊断 10 分钟", "2026-12-13"),
+    "mode:optical-slow.detectHours": assumed(
+      "光链路亚健康的诊断时间用户没有单独给，按网络异常的 10 分钟计",
+      "2026-12-14",
+    ),
+    "mode:power-slow.detectHours": assumed("散热异常检出需 5 分钟，假设"),
+    "modes:slow.lateDetectHours": assumed(
+      "没被自动检出的亚健康要靠人工巡检或业务侧反馈，按 4 小时后才发现；用户没有给。亚健康的损失主要来自这条假设",
+    ),
+
+    // ---------- 恢复链 ----------
+    "modes:hard.process": given(
+      "现有措施：进程重调度成功率 0.3、耗时 240 秒；失败不消耗时间（用户 2026-12-03 确认）。假设 240 秒已含重新加载，不另计回滚重算",
+      "2026-11-24",
+    ),
+    "modes:hard.restart": given(
+      "现有措施：CKPT 回滚成功率 0.99、恢复 10 分钟；失败转人工（走法由用户 2026-11-26、12-13 确认）",
+      "2026-11-24",
+    ),
+    "modes:hard.manual": given("现有措施：人工恢复 4 小时", "2026-11-24"),
+    "modes:hard.reworkHours": given(
+      "CKPT 保存间隔 10 分钟，回滚后平均重算半个间隔，即 5 分钟",
+      "2026-11-24",
+    ),
+    "modes:hard.impact": derived(
+      "一次中断平均只让这么大比例的在跑算力停下来。29.8% 是反推的：恢复链参数不变时，由“现状可用度略低于 60%”解出，待核实",
+      "2026-12-13",
+    ),
+    "modes:sdc.restart": given(
+      "现有措施：CKPT 回滚成功率 0.99、恢复 10 分钟。假设出错的核必须先隔离，静默故障不走进程重调度",
+      "2026-11-24",
+    ),
+    "modes:sdc.manual": given("现有措施：人工恢复 4 小时", "2026-11-24"),
+    "modes:sdc.reworkHours": given(
+      "CKPT 保存间隔 10 分钟，回滚后平均重算 5 分钟",
+      "2026-11-24",
+    ),
+    "modes:sdc.impact": derived(
+      "静默故障的影响范围 41.5% 是反推的：由“AICore 每周损失 10.5 小时”（用户 2026-12-14 给定）解出，待核实",
+      "2026-12-14",
+    ),
+    "modes:slow.replay": given("亚健康检出后快照 / 降载 300 秒"),
+    "modes:slow.impact": given(
+      "亚健康不中断任务，检出并处置之前性能下降，按性能损耗系数 0.1 折算成损失",
+    ),
+
+    // ---------- 措施：用户方案 ----------
+    "measure:aicore-screening": given(
+      "AICore 压测对静默故障消减 60%，用户确认；同一批压测也筛掉 NPU 运行中断里与 AICore 相关的部分",
+      "2026-12-13",
+    ),
+    "measure:hbm-ecc": given(
+      "HBM 新纠错技术：71 次/周 → 29 次/周，即消减 60%",
+      "2026-12-14",
+    ),
+    "measure:optical-reliability": given(
+      "改进后光模块光链路 6.3 次/周：新组网每卡 1.5 个、Hi-One 每个 50 FIT，合每卡 75 FIT；降幅由 5476 FIT → 75 FIT 算出",
+      "2026-12-14",
+    ),
+    "measure:online-screen": given(
+      "在线压测失效率消减 10%，只能做到 10%",
+      "2026-12-13",
+    ),
+    "measure:sdc-detection.coverage": given(
+      "静默故障在线检出率 90% → 95%，做到 95% 为止",
+      "2026-12-13",
+    ),
+    "measure:sdc-detection.lateDetectHours": assumed(
+      "漏检后的定期校验把发现时间从 48 小时缩到 12 小时；并入本项是用户 2026-12-14 的要求，12 小时是设计假设",
+      "2026-12-14",
+    ),
+    "measure:slow-detect": given(
+      "亚健康自感知：检出率 0.8 → 0.9；性能异常诊断小时级 → 分钟级，网络异常 10 分钟 → 秒级，合诊断时间缩短约 97%",
+      "2026-12-13",
+    ),
+    "measure:fast-recover": given(
+      "现有机制，改进前后不变：成功率 0.3、耗时 240 秒",
+      "2026-11-24",
+    ),
+    "measure:elastic-recover": given(
+      "预计改进：弹性恢复成功率 0.99、耗时 60 秒，成功即恢复（走法由用户 2026-12-13 确认）",
+      "2026-11-24",
+    ),
+    "measure:fault-agent": given(
+      "预计改进：人工恢复 4 小时 → 1 小时",
+      "2026-11-24",
+    ),
+    "measure:fast-checkpoint": given(
+      "预计改进：保存间隔 10 分钟 → 2 分钟，恢复 10 分钟 → 5 分钟，每次保存阻塞 4 秒 → 0.1 秒",
+      "2026-11-24",
+    ),
+    "measure:tolerant-fabric": given(
+      "容错组网把降级调度的颗粒度从 128 卡缩到 8 卡，备卡冗余约 13% → 约 1.8%",
+      "2026-12-13",
+    ),
+    // ---------- 措施：本工作台补充与示例 ----------
+    "measure:site-power-backup": assumed(
+      "本工作台补充，待确认：双路市电加后备电源，机房级供电中断降低 90%（约 5 年一遇 → 约 50 年一遇）。现状和降幅都没有数据来源",
+      "2026-12-13",
+    ),
+    "measure:memory-predict": assumed("示例措施：降低 30% 没有现成来源"),
+    "measure:power-redundancy": assumed("示例措施：降低 50% 没有现成来源"),
+    // ---------- 措施：基础机制与扩展机制库 ----------
+    "measure:sdc-abft": mechanism("D-ABFT"),
+    "measure:sdc-precision": mechanism(
+      "D-SDC-FP8、D-SDC-FP4",
+      "这两条计算路径占 AICore 静默风险的份额没有给出，适用比例暂取 0",
+    ),
+    "measure:net-sdc": mechanism(
+      "D-NET-SDC",
+      "适用比例 44% 取自基线故障库里网络占非 AICore 静默故障的份额",
+    ),
+    "measure:replay": mechanism(
+      "R-REPLAY",
+      "基线成功率 90%，按各模块瞬态故障占比折减后综合取 80%",
+      true,
+    ),
+    "measure:link-local": mechanism("R-LINK-LOCAL"),
+    "measure:link-local.replay.success": unmeasured("R-LINK-LOCAL"),
+    "measure:sdc-step-recover": mechanism(
+      "R-SDC",
+      "成功率按检出比例取 90%",
+      true,
+    ),
+    "measure:contain": mechanism("I-CONTAIN"),
+    "measure:contain.replay.success": unmeasured("I-CONTAIN"),
+    "measure:fabric-degrade": mechanism("R-FABRIC-DEGRADE"),
+    "measure:fabric-degrade.replay.success": unmeasured("R-FABRIC-DEGRADE"),
+    "measure:control-continuity": mechanism("H-CONTROL-CONTINUITY"),
+    "measure:control-continuity.replay.success": unmeasured(
+      "H-CONTROL-CONTINUITY",
+    ),
+    "measure:recovery-classify": mechanism(
+      "D-RECOVERY-CLASSIFY",
+      "概率不是厂商实测指标，适用事件、误判和额外尝试的开销待验证",
+    ),
+    "measure:runtime-snapshot": mechanism("R-RUNTIME-SNAPSHOT"),
+    "measure:warm-process": mechanism("R-WARM-PROCESS"),
+    "measure:hccl-elastic": mechanism("R-HCCL-ELASTIC"),
+    "measure:cann-graph": mechanism("R-CANN-GRAPH"),
+    "measure:lossless-checkpoint": mechanism("C-LOSSLESS"),
+  };
+}
+
 export function defaultCoreModel(): CoreModel {
   const module = (
     id: string,
@@ -649,7 +922,7 @@ export function defaultCoreModel(): CoreModel {
     anchor: options.anchor ?? id,
     note,
   });
-  return {
+  return bindOrigins({
     schemaVersion: coreModelVersion,
     name: "50 万卡训练集群 · 周度可用度",
     scenario: {
@@ -857,6 +1130,7 @@ export function defaultCoreModel(): CoreModel {
       customWeights: {},
     },
     source:
-      "故障率按用户 2026-12-13 给定的数据设定：现状 MTBF 17 分钟；全部故障里，中断类的光模块光链路故障占 51%，HBM 占 15%，NPU 其余部分占 14%，亚健康占 2%，静默占 1.4%。其余中断类故障的模块拆分取自现有基线故障库，属先验。亚健康内部的拆分、一次故障的影响范围、机房供配电的现状为反推或假设值。恢复链取自 2026-11-24 用户给出的现有措施与预计改进，中断类故障检出率按 100% 计。措施库取自用户方案、现有基础机制和扩展机制库。",
-  };
+      "故障率按用户 2026-12-13、12-14 给定的数据设定：现状 MTBF 17 分钟；全部故障里，中断类的光模块光链路故障占 51%，NPU 其余部分占 14%，光链路以外的亚健康占 2%，静默占 1.4%；HBM 每卡 850 FIT（约占 11.8%）；光模块光链路合计 460 次/周、含亚健康。其余中断类故障的模块拆分取自现有基线故障库，属先验。NPU 里与 AICore 相关的占比、亚健康内部的拆分、一次故障的影响范围、机房供配电的现状为反推或假设值。恢复链取自 2026-11-24 用户给出的现有措施与预计改进，中断类故障检出率按 100% 计。措施库取自用户方案、现有基础机制和扩展机制库。逐项出处见“数据来源”。",
+    origins: defaultOrigins(),
+  });
 }

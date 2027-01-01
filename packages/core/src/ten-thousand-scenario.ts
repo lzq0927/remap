@@ -1,6 +1,12 @@
 import { defaultCoreModel } from "./defaults";
-import { parseCoreModel, type CoreModel, type Measure } from "./model";
+import {
+  originKindNames,
+  parseCoreModel,
+  type CoreModel,
+  type Measure,
+} from "./model";
 import { applyMeasures, assess } from "./assess";
+import { bindOrigins, origin } from "./provenance";
 
 /** 万卡场景的给定输入与假设；改这里即可重新标定。 */
 export const tenThousandInputs = {
@@ -129,7 +135,7 @@ export function tenThousandCardScenario(): CoreModel {
   measure("hbm-ecc").rationale =
     `新的纠错技术把一部分不可纠正错误变为可纠正，HBM 不可纠正错误消减 60%（比例沿用 50 万卡方案）：每卡 ${fixed(hbm.fit)} FIT → ${fixed(hbm.fit * 0.4)} FIT，万卡每周 ${fixed(week(hbm.fit), 2)} 次 → ${fixed(week(hbm.fit * 0.4), 2)} 次。`;
   measure("aicore-screening").rationale =
-    "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%；同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断，同样消减 60%。比例沿用 50 万卡方案（用户 2026-12-13 确认），推荐和甜点路线不再往上加码。";
+    "上线前与在网周期压测筛除有问题的核，AICore 静默故障消减 60%；同一批压测也筛掉 NPU 其余部分里与 AICore 相关的运行中断，同样消减 60%。比例沿用 50 万卡方案（用户 2026-12-13 确认），推荐和甜点路线不往上加码。";
   measure("online-screen").rationale =
     "运行中周期压测并筛除异常资源，主要对 CPU、DDR、SSD 和 NPU 模组（含 AICore），失效率消减 10%；在线压测只能做到 10%，推荐和甜点路线不再往上加码。HBM 不计在内。压测占用的时间未计入。";
   measure("sdc-detection").rationale =
@@ -175,6 +181,91 @@ export function tenThousandCardScenario(): CoreModel {
     module.note += `。万卡场景：网络侧合计目标 ${pct(1 / (1 + networkLoad), 2)}（50 万卡 ${pct(I.networkTarget, 0)} 按规模折算），扣掉光模块的 ${pct(I.opticalTarget, 2)} 后，与网络侧另一项按改进后的损失比例分`;
   }
 
+  // ---------- 出处：在默认场景的登记上，改掉本场景重新标定的那些 ----------
+  const origins = model.origins!,
+    base = { ...origins },
+    given = (note: string, date: string) => origin("given", note, date),
+    opticalNote = `器件数据是用户给的：换 Hi-One 后万卡光模块 MTBF ${I.opticalNextMtbfHours} 小时；现状数量是它的 ${I.opticalCountRatio} 倍、单个 ${I.opticalModuleFit} FIT 对 ${I.opticalModuleNextFit} FIT，合 ${fixed(ratio)} 倍，即 ${fixed(nowMtbf)} 小时、每卡 ${fixed(nowFit)} FIT。其中 ${pct(I.opticalAbsorbed, 0)} 按已被现有措施吸收、不影响作业计，这个比例是假设，待核实`;
+  delete origins["measure:tolerant-fabric"];
+  Object.assign(origins, {
+    "scenario.cards": given("1 万卡训练集群", "2026-12-15"),
+    "scenario.targetCurve": given(
+      "用户给定：1 万卡 98.5%、10 万卡 97%、50 万卡 95%",
+      "2026-12-15",
+    ),
+    "scenario.reserve": given("本场景不设备卡，也没有容错组网", "2026-12-15"),
+    "scenario.overhead": given(
+      `检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次阻塞 ${I.checkpointBlockSeconds} 秒，公共开销 = 4 ÷ 604 = ${pct(overhead, 2)}，方案里不改`,
+      "2026-12-16",
+    ),
+    "modes:hard.impact": given(
+      "单作业占满集群：一次中断全部在跑算力都停，影响系数按 1",
+      "2026-12-15",
+    ),
+    "modes:sdc.impact": given("单作业占满集群：影响系数按 1", "2026-12-15"),
+    "mode:optical-fault.fit": origin(
+      "assumed",
+      opticalNote + "；影响作业的部分按默认场景的比例分为打断任务和亚健康",
+      "2026-12-15",
+    ),
+    "mode:optical-slow.fit": origin(
+      "assumed",
+      opticalNote + "；影响作业的部分按默认场景的比例分为打断任务和亚健康",
+      "2026-12-15",
+    ),
+    "mode:optical-absorbed": origin(
+      "assumed",
+      opticalNote +
+        "。这一项就是被吸收的那部分：影响系数 0，不产生损失、不计入系统 MTBF，只用来让光模块的 MTBF 与器件数据对上",
+      "2026-12-15",
+    ),
+    "module:optical.target": origin(
+      "assumed",
+      "光模块与光链路按 4 个 9 单独定目标（换 Hi-One 后 MTBF 1200 小时、一次 3 分钟约合 99.996%）；作为指定目标是本场景取的，待确认",
+      "2026-12-15",
+    ),
+    "measure:optical-reliability": given(
+      `Hi-One 单个 ${I.opticalModuleNextFit} FIT（现状 ${I.opticalModuleFit} FIT），数量是现状的 1/${I.opticalCountRatio}，故障率降到 1/${fixed(ratio)}`,
+      "2026-12-15",
+    ),
+    "measure:hbm-ecc": given(
+      "HBM 不可纠正错误消减 60%：比例沿用 50 万卡方案（用户 2026-12-14 给定 71 → 29 次/周）",
+      "2026-12-15",
+    ),
+    "measure:elastic-recover": given(
+      "故障快恢成功率 0.99、耗时 60 秒（即 50 万卡方案里的弹性恢复）；按用户要求拆成两项，这一项管光模块以外的故障",
+      "2026-12-16",
+    ),
+    "measure:optical-recover": given(
+      "故障快恢成功率 0.99、耗时 60 秒（即 50 万卡方案里的弹性恢复）；按用户要求拆成两项，这一项只管光模块光链路失效",
+      "2026-12-16",
+    ),
+    "measure:fast-checkpoint": given(
+      "CKPT 回滚的恢复时间 10 分钟 → 5 分钟；保存间隔和每次保存的阻塞不变",
+      "2026-12-16",
+    ),
+  });
+  for (const module of rest)
+    origins[`module:${module.id}.target`] = origin(
+      "derived",
+      `网络侧合计目标 50 万卡 ${pct(I.networkTarget, 0)}（用户 2026-11-19 给定）按规模折算到万卡是 ${pct(1 / (1 + networkLoad), 2)}；扣掉光模块的 ${pct(I.opticalTarget, 2)} 后，网络侧其余两项按改进后的损失比例分`,
+      "2026-12-15",
+    );
+  for (const mode of model.modes)
+    if (scaled.has(mode.moduleId)) {
+      const key = `mode:${mode.id}.fit`,
+        from = base[key];
+      origins[key] = origin(
+        "derived",
+        `故障率取 50 万卡基线的 ${pct(factor, 0)}：这个系数是反推的，使万卡系统 MTBF 正好是给定的 ${I.mtbfHours} 小时（用户 2026-12-15 给定）` +
+          (from
+            ? `。基线的出处（${originKindNames[from.kind]}，次数为 50 万卡口径）：${from.note}`
+            : ""),
+        "2026-12-15",
+        from?.refs ?? [],
+      );
+    }
+
   model.source = `1 万卡场景：以默认 50 万卡模型的故障库、恢复链和措施库为底重新标定。用户给定：目标 ${pct(I.targetCurve[0].target)}，现状 MTBF ${I.mtbfHours} 小时，光模块换 Hi-One 后 MTBF ${I.opticalNextMtbfHours} 小时（现状为其 1/${fixed(ratio)}）。不设备卡和容错组网，单作业占满集群（影响系数 1）。假设或反推、待核实：光模块现状故障 ${pct(I.opticalAbsorbed, 0)} 已被现有措施吸收；其余故障率取 50 万卡基线的 ${pct(factor, 0)}。检查点每 ${I.checkpointIntervalSeconds / 60} 分钟保存一次、每次 ${I.checkpointBlockSeconds} 秒，公共开销 ${pct(overhead, 2)}，方案里不改（用户给定）。`;
-  return parseCoreModel(model);
+  return parseCoreModel(bindOrigins(model));
 }

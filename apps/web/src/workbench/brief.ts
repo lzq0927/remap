@@ -5,6 +5,7 @@ import {
   createEvaluator,
   effectSweep,
   evidenceStateNames,
+  faultKindNames,
   higherIsBetter,
   layerOf,
   layerPotential,
@@ -12,25 +13,38 @@ import {
   loadByStage,
   measureCategoryNames,
   measureLayerNames,
+  methodNotes,
   minimumDegrees,
   NEGLIGIBLE_DROP,
   necessity,
+  originKindNames,
   pathStageOf,
-  ROBUST_MARGIN,
+  references,
+  robustMarginOf,
+  provenance,
+  provenanceSections,
+  provenanceSummary,
   priorityPath,
   readParam,
   recoveryRoute,
+  referenceOf,
   shapleyInteractions,
   sweetRoute,
+  topologyPresets,
   type Analysis,
   type CoreModel,
   type Measure,
+  type ProvenanceRow,
+  type Reference,
+  type UncertaintyResult,
   type VerificationResult,
 } from "../../../../packages/core/src/index";
 import { recoveryLevelNames, measureParamNames } from "./names";
 import { applyEffect, baseValue, formatParam, isRatio } from "./helpers";
 import {
+  count,
   duration,
+  fit,
   frequency,
   hours,
   percent,
@@ -149,6 +163,226 @@ const clip = (text: string, limit: number) => {
   }
   return out;
 };
+
+/**
+ * 把一段话压到不超过给定行数：保留开头能放下的完整句子；连第一句都放不下时，
+ * 退到最近的一个分句处收住。不用省略号，留下的一定是完整的句子或分句。
+ */
+const fitText = (
+  content: string,
+  size: number,
+  width: number,
+  maxLines: number,
+) => {
+  if (lineCount(content, size, width) <= maxLines) return content;
+  const sentences = content.match(/[^。]+。?/g) ?? [content];
+  let out = "";
+  for (const sentence of sentences) {
+    if (lineCount(out + sentence, size, width) > maxLines) break;
+    out += sentence;
+  }
+  if (out) return out;
+  const first = sentences[0];
+  // 只在分号、逗号处收，而且括号和引号要成对：不把半个括号或列举到一半的话留在页面上
+  const paired = (part: string, open: string, close: string) =>
+    part.split(open).length === part.split(close).length;
+  for (let end = first.length - 1; end > 0; end--) {
+    if (!"；，".includes(first[end])) continue;
+    const part = first.slice(0, end);
+    if (!paired(part, "（", "）") || !paired(part, "“", "”")) continue;
+    if (lineCount(part + "。", size, width) <= maxLines) return part + "。";
+  }
+  return first;
+};
+
+/** 估算表格高度（英寸）：按网页版的行距算，PPT 里的行略矮一些。 */
+const tableHeight = (colW: number[], rows: Cell[][], size: number) => {
+  const line = (size * 1.4) / 72,
+    pad = 0.12;
+  return rows.reduce(
+    (sum, row) =>
+      sum +
+      pad +
+      line *
+        Math.max(
+          ...row.map((cell, index) =>
+            lineCount(
+              typeof cell === "string" ? cell : cell.text,
+              size,
+              colW[index] - 0.17,
+            ),
+          ),
+        ),
+    line + pad,
+  );
+};
+
+/** 规模的写法：整万的写“50 万卡”；不是整千的（如 10,368 卡）写实际卡数，不凑成“1 万卡”。 */
+export const scaleText = (cards: number) =>
+  cards >= 10000 && cards % 1000 !== 0 ? count(cards) + " 卡" : scale(cards);
+/** 不带正负号的百分点差值：写差距、余量时用。 */
+export const gapPoints = (value: number) => points(Math.abs(value)).slice(1);
+/** 带正负号的变化量；小到两位小数下是 0 的写“不到 0.01 pp”，不写成 +0.00 或 −0.00。 */
+export const changePoints = (value: number) =>
+  Math.abs(value * 100) < 0.005 ? "不到 0.01 pp" : points(value);
+// ---------- 数据来源与参考资料：汇报页和网页报告的附录共用 ----------
+const kindNameOf = (kind: string) =>
+  kind in originKindNames
+    ? originKindNames[kind as keyof typeof originKindNames]
+    : "未登记";
+/** 待核实的输入：出处是反推、假设或没有登记的，以及登记之后取值被改过的。 */
+export interface SourceGroup {
+  section: ProvenanceRow["section"];
+  /** 属于谁；几项合并成一行时写成“中断类故障（共 9 项）”这样。 */
+  subject: string;
+  /** 这一行合并了几项输入。 */
+  inputs: number;
+  field: string;
+  value: string;
+  kind: string;
+  kindName: string;
+  /** 出处说明，带日期。 */
+  note: string;
+  /** 登记后已改动的提示（没有改过时为空）。 */
+  changed: string;
+  /** 出处引用的参考资料标识。 */
+  refs: string[];
+}
+/** 把待核实的输入列成表：参数、取值和出处都相同的并成一行，表才不会太长。 */
+export function sourceGroups(
+  model: CoreModel,
+  rows: readonly ProvenanceRow[] = provenance(model),
+): SourceGroup[] {
+  const weak = rows.filter(
+      (row) =>
+        !row.origin ||
+        row.origin.kind === "derived" ||
+        row.origin.kind === "assumed" ||
+        row.changed,
+    ),
+    modeOf = (row: ProvenanceRow) =>
+      row.key.startsWith("mode:")
+        ? model.modes
+            .filter((mode) => row.key.startsWith(`mode:${mode.id}.`))
+            .sort((a, b) => b.id.length - a.id.length)[0]
+        : undefined,
+    merged = new Map<string, ProvenanceRow[]>();
+  for (const row of weak) {
+    const key = [
+      row.section,
+      row.field,
+      row.value,
+      row.origin?.kind ?? "none",
+      row.origin?.note ?? "",
+      row.origin?.date ?? "",
+      (row.origin?.refs ?? []).join(","),
+      row.changed ? (row.was ?? "") : "",
+      row.changed,
+    ].join("\u0001");
+    merged.set(key, [...(merged.get(key) ?? []), row]);
+  }
+  return [...merged.values()]
+    .map((group) => {
+      const [first] = group,
+        subjects = [...new Set(group.map((row) => row.subject))],
+        modes = group.map(modeOf),
+        kinds = new Set(modes.map((mode) => mode?.kind)),
+        sameKind = modes[0] && kinds.size === 1 && group.every((r) => r.shared),
+        note = first.origin?.note || first.hint || "",
+        date = first.origin?.date;
+      return {
+        section: first.section,
+        subject:
+          subjects.length === 1
+            ? subjects[0]
+            : sameKind
+              ? `${faultKindNames[modes[0]!.kind]}类故障（共 ${subjects.length} 项）`
+              : subjects.length <= 3
+                ? subjects.join("、")
+                : `${subjects.slice(0, 2).join("、")} 等 ${subjects.length} 项`,
+        inputs: group.length,
+        field: first.field,
+        value: first.value,
+        kind: first.origin?.kind ?? "none",
+        kindName: kindNameOf(first.origin?.kind ?? "none"),
+        note:
+          (note || (first.origin ? "登记时没有写说明" : "没有登记出处")) +
+          (date && !note.includes(date) ? `（${date}）` : ""),
+        changed: first.changed
+          ? `登记后已改动（原值 ${first.was ?? "—"}）`
+          : "",
+        refs: first.origin?.refs ?? [],
+      };
+    })
+    .sort(
+      (a, b) =>
+        provenanceSections.indexOf(a.section) -
+        provenanceSections.indexOf(b.section),
+    );
+}
+/** 各来源类型各有多少项输入，一句话。 */
+export function sourceCountsText(rows: readonly ProvenanceRow[]) {
+  const summary = provenanceSummary(rows);
+  return (
+    `共 ${count(summary.total)} 项输入：` +
+    summary.kinds.map((k) => `${k.name} ${count(k.count)} 项`).join("、") +
+    (summary.changed
+      ? `；其中 ${count(summary.changed)} 项登记出处之后改过取值`
+      : "")
+  );
+}
+/**
+ * 实际引用到的参考资料：模型各项输入的出处、所用典型组网和“口径与方法”里引用的那些，按目录顺序。
+ * missing 是引用了但目录里查不到的标识。
+ */
+export function citedReferences(
+  model: CoreModel,
+  rows: readonly ProvenanceRow[] = provenance(model),
+  notes: readonly { refs: readonly string[] }[] = methodNotes,
+) {
+  const ids = new Set<string>(),
+    preset = model.topology
+      ? topologyPresets.find((p) => p.preset === model.topology!.preset)
+      : undefined;
+  for (const row of rows) for (const id of row.origin?.refs ?? []) ids.add(id);
+  for (const id of preset?.refs ?? []) ids.add(id);
+  for (const note of notes) for (const id of note.refs) ids.add(id);
+  return {
+    list: references.filter((ref) => ids.has(ref.id)),
+    missing: [...ids].filter((id) => !referenceOf(id)),
+  };
+}
+/** 一条参考资料在哪里能找到，以及有没有打开原文核对过。 */
+export const referenceLocator = (ref: Reference) => ref.url ?? ref.path ?? "";
+export const referenceStatus = (ref: Reference) =>
+  ref.checked
+    ? `${ref.checked} 打开原文核对`
+    : ref.url
+      ? "按题录引用，未打开原文核对"
+      : "项目内资料";
+
+/** 输入不确定性的两句话：区间与达标概率、影响最大的几项输入。浮动范围读结果里实际用的值。 */
+export function uncertaintyText(result: UncertaintyResult) {
+  const bySpread = new Map<number, string[]>();
+  for (const { kind } of result.byKind) {
+    const spread = result.spreads[kind];
+    bySpread.set(spread, [...(bySpread.get(spread) ?? []), kindNameOf(kind)]);
+  }
+  const spreads = [...bySpread]
+      .sort((a, b) => a[0] - b[0])
+      .map(([spread, names]) => `${names.join("、")} ±${percent(spread, 0)}`)
+      .join("；"),
+    [low, high] = result.passInterval;
+  return {
+    summary: `输入按来源类型浮动时（${spreads}），设计后可用度 90% 区间 ${percent(result.design.p05)}–${percent(result.design.p95)}，达标概率 ${percent(result.passProbability, 0)}（${count(result.samples)} 次抽样，95% 置信区间 ${percent(low, 0)}–${percent(high, 0)}）。`,
+    drivers: result.drivers
+      .slice(0, 3)
+      .map(
+        (d) =>
+          `${d.label}（${kindNameOf(d.kind)}，±${percent(d.spread, 0)}，只动这一项时设计后可用度 ${percent(d.low)}–${percent(d.high)}）`,
+      ),
+  };
+}
 
 const rect = (
   x: number,
@@ -323,6 +557,8 @@ function hbars(
     rowH?: number;
     target?: number;
     targetLabel?: string;
+    /** 横轴不从 0 起时，在图下注明起点。 */
+    axisNote?: boolean;
   } = {},
 ) {
   const prims: Prim[] = [],
@@ -340,17 +576,31 @@ function hbars(
     rowH = Math.min(options.rowH ?? 0.52, h / Math.max(rows.length, 1)),
     barH = Math.min(options.rowH ? 0.34 : 0.24, rowH * 0.5),
     min = options.min ?? 0,
+    // 名称栏一行能放下的字数
+    nameRoom = Math.floor((nameW * 0.94) / (11.5 / 72)),
     at = (value: number) =>
       Math.min(1, Math.max(0, (value - min) / (max - min || 1))) * trackW;
   rows.forEach((row, index) => {
     const top = y + index * rowH,
       mid = top + rowH / 2;
     prims.push(
-      text(x, top, nameW, rowH, clip(row.name, 18), 11.5, {
-        color: C.ink,
-        valign: "middle",
-        align: "right",
-      }),
+      // 名称放不下一行时，行高够就折成两行，不截断
+      text(
+        x,
+        top,
+        nameW,
+        rowH,
+        clip(
+          row.name,
+          Math.max(18, nameRoom * Math.floor(rowH / lineHeight(11.5)) - 1),
+        ),
+        11.5,
+        {
+          color: C.ink,
+          valign: "middle",
+          align: "right",
+        },
+      ),
       rect(trackX, mid - barH / 2, trackW, barH, C.soft),
     );
     if (row.extra !== undefined && row.extra > row.value)
@@ -397,7 +647,35 @@ function hbars(
       }),
     );
   }
+  if (options.axisNote && min > 0)
+    prims.push(
+      text(
+        trackX,
+        y + rows.length * rowH + 0.06,
+        trackW + labelW,
+        0.26,
+        `横轴从 ${ratioText(min)} 起，只放大显示差别`,
+        10,
+        { color: C.muted },
+      ),
+    );
   return { prims, bottom: y + rows.length * rowH };
+}
+
+/**
+ * 可用度横条的放大刻度：各行的值和目标往往只差零点几个百分点，从 0 画起看不出差别。
+ * 起点取在最小值下方一点（留出最短那根条的长度），终点略高于最大值。
+ */
+function zoomAxis(values: number[], target: number) {
+  const low = Math.min(target, ...values),
+    high = Math.max(target, ...values),
+    span = Math.max(high - low, 0.002),
+    step =
+      [0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005].find(
+        (s) => s <= span / 4,
+      ) ?? 0.0002,
+    min = Math.max(0, Math.floor((low - span * 0.2) / step + 1e-9) * step);
+  return { min, max: Math.min(1, high + span * 0.06) };
 }
 
 const layerColors = { component: C.blue, system: C.orange };
@@ -415,10 +693,10 @@ const paramText = (
   value: number,
 ) => (isRatio(param) ? ratioText(value) : formatParam(param, value));
 
-/** “a → b”：两边单位相同时只在后面写一次单位。 */
+/** “a → b”：两边单位相同时只在后面写一次单位；百分号两边都写。 */
 function fromTo(a: string, b: string) {
   const unit = (text: string) => text.replace(/^[\d.,\s]+/, "");
-  return unit(a) && unit(a) === unit(b)
+  return unit(a) && unit(a) !== "%" && unit(a) === unit(b)
     ? `${a.slice(0, a.length - unit(a).length).trim()} → ${b}`
     : `${a} → ${b}`;
 }
@@ -473,11 +751,29 @@ function waterfall(
     valueW = 2.3,
     trackX = x + nameW + 0.15,
     trackW = w - nameW - valueW - 0.3,
-    rowH = Math.min(0.46, (h - 0.35) / (rows.length + 1)),
+    // 留出图下“目标”和横轴说明两行字的位置
+    rowH = Math.min(0.46, (h - 0.35 - 0.5) / (rows.length + 1)),
     barH = Math.min(0.22, rowH * 0.5),
     top = y + 0.35,
-    at = (value: number) => trackX + Math.min(1, Math.max(0, value)) * trackW;
-  for (const tick of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+    // 横轴不从 0 起：各步只差几个甚至零点几个百分点，从 0 画起看不出来
+    axis = zoomAxis([base, ...rows.flatMap((r) => [r.from, r.to])], target),
+    tickStep =
+      [0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005].find(
+        (s) => s <= (axis.max - axis.min) / 4,
+      ) ?? 0.0002,
+    tickDigits = tickStep >= 0.01 ? 0 : tickStep >= 0.001 ? 1 : 2,
+    at = (value: number) =>
+      trackX +
+      Math.min(
+        1,
+        Math.max(0, (value - axis.min) / (axis.max - axis.min || 1)),
+      ) *
+        trackW;
+  for (
+    let tick = Math.ceil(axis.min / tickStep - 1e-9) * tickStep;
+    tick <= axis.max + 1e-9;
+    tick += tickStep
+  ) {
     prims.push(
       line(
         at(tick),
@@ -486,14 +782,20 @@ function waterfall(
         top + (rows.length + 1) * rowH,
         C.line,
       ),
-      text(at(tick) - 0.5, y, 1, 0.28, percent(tick, 0), 10, {
+      text(at(tick) - 0.5, y, 1, 0.28, percent(tick, tickDigits), 10, {
         color: C.muted,
         align: "center",
       }),
     );
   }
   const all = [
-    { name: "现状", sub: "不做任何措施", from: 0, to: base, color: C.grey },
+    {
+      name: "现状",
+      sub: "不做任何措施",
+      from: axis.min,
+      to: base,
+      color: C.grey,
+    },
     ...rows,
   ];
   all.forEach((row, index) => {
@@ -533,7 +835,7 @@ function waterfall(
         rowH,
         [
           {
-            text: index === 0 ? "" : points(row.to - row.from) + "  ",
+            text: index === 0 ? "" : changePoints(row.to - row.from) + "  ",
             bold: true,
             color: C.ink,
           },
@@ -578,9 +880,30 @@ function waterfall(
         align: "center",
       },
     ),
+    ...(axis.min > 0
+      ? [
+          text(
+            x,
+            top + all.length * rowH + 0.02,
+            nameW,
+            0.28,
+            `横轴从 ${ratioText(axis.min)} 起，只放大显示差别`,
+            10,
+            { color: C.muted },
+          ),
+        ]
+      : []),
   );
   return prims;
 }
+
+/** “是预算的几倍”：与第 2 步界面同一种写法。 */
+const multipleText = (value: number) =>
+  value >= 100
+    ? count(value) + "×"
+    : value >= 10
+      ? value.toFixed(1) + "×"
+      : value.toFixed(2) + "×";
 
 /** 差距从哪边补：每个模块三根横条（只降频次、只缩短单次损失、两边都做），对数刻度。 */
 function leverChart(
@@ -614,12 +937,7 @@ function leverChart(
     top = y + 0.32,
     rowH = Math.min(0.5, (h - 0.32) / Math.max(rows.length, 1)),
     barH = Math.min(0.085, rowH / 5.2),
-    multiple = (value: number) =>
-      value >= 100
-        ? value.toFixed(0) + "×"
-        : value >= 10
-          ? value.toFixed(1) + "×"
-          : value.toFixed(2) + "×";
+    multiple = multipleText;
   prims.push(
     rect(trackX, top, at(1) - trackX, rows.length * rowH, C.greenSoft),
   );
@@ -639,9 +957,7 @@ function leverChart(
         y,
         1.4,
         0.28,
-        tick === 1
-          ? "预算 1×"
-          : (tick >= 1 ? tick.toFixed(0) : String(tick)) + "×",
+        tick === 1 ? "预算 1×" : (tick >= 1 ? count(tick) : String(tick)) + "×",
         10,
         {
           color: tick === 1 ? C.green : C.muted,
@@ -926,16 +1242,47 @@ export function buildBrief(
       .filter(Boolean)
       .join("，"),
     minimum = minimumDegrees(model, [...enabledIds]),
+    // 稳健余量全篇只用一个值，与界面同一条规则（robustMarginOf）：
+    // “哪些必须做”和“设计甜点”对照的是同一个稳健目标。
+    { margin, source: marginFrom } = robustMarginOf(model, verification),
+    marginSource = {
+      custom: "手动设定",
+      default: "允许损失的 20%、不超过 1 pp",
+      window: "取自仿真：窗口波动需要这么多",
+      inputs: "取自仿真：输入不确定性需要这么多",
+    }[marginFrom],
     // 逐项“只去掉这一项、其余照做”重新评估，得到哪些必须做
-    need = new Map(necessity(model, [...enabledIds]).map((n) => [n.id, n])),
+    need = new Map(
+      necessity(model, [...enabledIds], margin).map((n) => [n.id, n]),
+    ),
     mustList = byShare.filter((m) => need.get(m.id)?.must),
     // 去掉后仍达标、但留不足稳健余量的
     thinList = mustList.filter((m) => need.get(m.id)!.reason === "robust"),
-    marginText = points(ROBUST_MARGIN).replace("+", ""),
+    marginText = gapPoints(margin),
+    // 去掉后可用度反而更高的已启用措施：多半是把“中断”换成了“降级运行”，可用度略降、中断变少
+    harmful = enabled.filter(
+      (m) => (need.get(m.id)?.drop ?? 0) < -NEGLIGIBLE_DROP,
+    ),
+    tradeOf = (m: Measure) => {
+      const rest = new Set(enabledIds);
+      rest.delete(m.id);
+      const without = assess(model, applyMeasures(model, rest)).system;
+      return {
+        rise: without.availability - after.availability,
+        mtbf: without.mtbfHours,
+        fewer: without.mtbfHours < after.mtbfHours * (1 - 1e-6),
+      };
+    },
+    tradeText = (m: Measure) => {
+      const trade = tradeOf(m);
+      return trade.fewer
+        ? `去掉后可用度高 ${gapPoints(trade.rise)}，但中断间隔（MTBF）从 ${duration(after.mtbfHours)} 缩短到 ${duration(trade.mtbf)}：它把中断换成降级运行`
+        : `去掉后可用度高 ${gapPoints(trade.rise)}，中断间隔（MTBF）不变：需要核对它的参数或作用方式`;
+    },
     potential = layerPotential(model),
     nameOf = (id: string) =>
       model.measures.find((m) => m.id === id)?.name ?? id,
-    footer = `${title} · ${scale(scenario.cards)} · 窗口 ${scenario.hours} 小时 · ReMAP 可靠性建模与分析`,
+    footer = `${title} · ${scaleText(scenario.cards)} · 窗口 ${scenario.hours} 小时 · ReMAP 可靠性建模与分析`,
     slides: BriefSlide[] = [],
     add = (heading: string, lead: string, prims: Prim[]) =>
       slides.push({
@@ -944,14 +1291,14 @@ export function buildBrief(
       });
   const gapText = met
       ? `高于目标 ${points(after.availability - target).replace("+", "")}`
-      : `距目标还差 ${((target - after.availability) * 100).toFixed(2)} pp`,
+      : `距目标还差 ${gapPoints(target - after.availability)}`,
     totalGain = after.availability - before.availability,
     worst = [...baseline.modules].sort(
       (a, b) => b.lossHoursPerWeek - a.lossHoursPerWeek,
     ),
     simulated = verification
-      ? `独立仿真均值 ${percent(verification.design.mean)}，${percent(verification.design.passRatio, 1)} 的窗口达到目标`
-      : "尚未运行独立仿真验证";
+      ? `仿真均值 ${percent(verification.design.mean)}，${percent(verification.design.passRatio, 1)} 的窗口达到目标`
+      : "尚未运行仿真验证";
 
   // ---------- 1 封面 ----------
   slides.push({
@@ -972,7 +1319,7 @@ export function buildBrief(
         3.4,
         WIDTH,
         0.5,
-        `${scale(scenario.cards)}集群 · 评估窗口 ${scenario.hours} 小时 · 可用度目标 ${percent(target)}`,
+        `${scaleText(scenario.cards)}集群 · 评估窗口 ${scenario.hours} 小时 · 可用度目标 ${percent(target)}`,
         16,
         { color: C.ink2 },
       ),
@@ -1071,8 +1418,8 @@ export function buildBrief(
     ];
     add(
       met
-        ? `结论：${enabled.length} 项措施可把可用度从 ${percent(before.availability, 1)} 提到 ${percent(after.availability, 1)}，达到目标`
-        : `结论：当前方案可到 ${percent(after.availability, 1)}，${gapText}`,
+        ? `结论：${enabled.length} 项措施可把可用度从 ${percent(before.availability)} 提到 ${percent(after.availability)}，达到目标`
+        : `结论：当前方案可到 ${percent(after.availability)}，${gapText}`,
       `每周损失从 ${hours(before.lossHoursPerWeek)} 降到 ${hours(after.lossHoursPerWeek)}；故障频次 ${frequency(before.ratePerWeek)} → ${frequency(after.ratePerWeek)}，单次等效损失 ${duration(before.mttrHours)} → ${duration(after.mttrHours)}。`,
       [
         ...kpi(
@@ -1104,7 +1451,7 @@ export function buildBrief(
           verification ? percent(verification.design.mean) : "—",
           verification
             ? `窗口达标 ${percent(verification.design.passRatio, 1)}`
-            : "待运行独立验证",
+            : "待运行仿真验证",
           C.ink,
         ),
         ...kpi(
@@ -1114,10 +1461,26 @@ export function buildBrief(
           1.6,
           "目标",
           percent(target),
-          `${scale(scenario.cards)} · ${scenario.hours} h 窗口`,
+          `${scaleText(scenario.cards)} · ${scenario.hours} h 窗口`,
           C.ink,
         ),
-        ...bullets(LEFT, TOP + 1.95, WIDTH, items, 14.5).prims,
+        // 条数多（不达标时多一条“还差”）就把字号和行距收一点，保证不压到页脚
+        ...(
+          [
+            [14.5, 0.17],
+            [13.5, 0.14],
+            [12.5, 0.12],
+          ] as const
+        )
+          .map(([size, gap]) => ({
+            gap,
+            list: bullets(LEFT, TOP + 1.95, WIDTH, items, size, gap),
+          }))
+          .find(
+            ({ list, gap }, index, all) =>
+              // 7.0 是页脚横线上沿
+              list.bottom - gap <= 7.0 || index === all.length - 1,
+          )!.list.prims,
       ],
     );
   }
@@ -1190,8 +1553,8 @@ export function buildBrief(
       notes: { head: string; text: string }[] = [],
       gap = (value: number) =>
         value >= target
-          ? `高于目标 ${((value - target) * 100).toFixed(2)} pp`
-          : `距目标还差 ${((target - value) * 100).toFixed(2)} pp`;
+          ? `高于目标 ${gapPoints(value - target)}`
+          : `距目标还差 ${gapPoints(target - value)}`;
     if (split) {
       rows.push({
         name: `已有证据或已立项的 ${firm.length} 项`,
@@ -1207,7 +1570,7 @@ export function buildBrief(
     }
     if (keyNeeded) {
       rows.push({
-        name: `措施库其余全做，${clip(keyMeasure!.name, 8)}不动`,
+        name: `“${keyMeasure!.name}”不动，措施库其余全做`,
         value: restCeiling,
         color: C.warn,
         note: "上限",
@@ -1228,7 +1591,7 @@ export function buildBrief(
       });
       notes.push({
         head: `再加 ${minimal!.picked.length} 项达标：`,
-        text: `${minimal!.picked.map((m) => m.name).join("、")}，到 ${percent(minimal!.value)}，余量只有 ${((minimal!.value - target) * 100).toFixed(2)} pp；均值刚过线时，窗口波动会让一部分周不达标。`,
+        text: `${minimal!.picked.map((m) => m.name).join("、")}，到 ${percent(minimal!.value)}，余量只有 ${gapPoints(minimal!.value - target)}；均值刚过线时，窗口波动会让一部分周不达标。`,
       });
     }
     rows.push({
@@ -1247,7 +1610,7 @@ export function buildBrief(
       text:
         `到 ${percent(after.availability)}，${gap(after.availability)}` +
         (verification
-          ? `；独立仿真里 ${percent(verification.design.passRatio, 1)} 的窗口达到目标。`
+          ? `；仿真里 ${percent(verification.design.passRatio, 1)} 的窗口达到目标。`
           : "。"),
     });
     if (!reaches && recommendation.kind === "tune") {
@@ -1298,23 +1661,27 @@ export function buildBrief(
     if (rows.length >= 3)
       add(
         reaches && split && firmValue! < target
-          ? `路线：已有证据或已立项的 ${firm.length} 项只到 ${percent(firmValue!, 1)}，补上 ${soft.length} 项后达到 ${percent(after.availability, 1)}`
+          ? `路线：已有证据或已立项的 ${firm.length} 项只到 ${percent(firmValue!)}，补上 ${soft.length} 项后达到 ${percent(after.availability)}`
           : reaches
-            ? `路线：${enabled.length} 项措施把可用度从 ${percent(before.availability, 1)} 带到 ${percent(after.availability, 1)}`
+            ? `路线：${enabled.length} 项措施把可用度从 ${percent(before.availability)} 带到 ${percent(after.availability)}`
             : recommendation.kind === "tune"
-              ? `路线：当前方案到 ${percent(after.availability, 1)}，不加机制、调整 ${recommendation.tune.length} 个参数可达标`
+              ? `路线：当前方案到 ${percent(after.availability)}，不加机制、调整 ${recommendation.tune.length} 个参数可达标`
               : recommendation.kind === "add"
-                ? `路线：当前方案到 ${percent(after.availability, 1)}，再启用 ${recommendation.add.length} 项可达标`
-                : `路线：当前方案到 ${percent(after.availability, 1)}，措施库全做也只到 ${percent(recommendation.ceiling, 1)}`,
+                ? `路线：当前方案到 ${percent(after.availability)}，再启用 ${recommendation.add.length} 项可达标`
+                : `路线：当前方案到 ${percent(after.availability)}，措施库全做也只到 ${percent(recommendation.ceiling)}`,
         "横条是系统可用度，虚线是目标。按措施参数的把握程度分步：先看已有实测证据或已立项的措施能到哪里，再看还要补什么、补到什么程度才稳。",
         [
-          ...hbars(LEFT, TOP + 0.55, WIDTH * 0.62, 4.2, rows, {
+          ...hbars(LEFT, TOP + 0.55, WIDTH * 0.62, 3.9, rows, {
             nameW: 3.6,
             labelW: 2.3,
             rowH: 0.8,
-            max: 1,
+            ...zoomAxis(
+              rows.map((r) => r.value),
+              target,
+            ),
             target,
             targetLabel: "目标 " + percent(target),
+            axisNote: true,
           }).prims,
           ...bullets(LEFT + WIDTH * 0.66, TOP + 0.2, WIDTH * 0.34, notes, 12.5)
             .prims,
@@ -1437,19 +1804,19 @@ export function buildBrief(
           range.effect.op === "reduce" || higherIsBetter(range.effect.param)
             ? "不低于"
             : "不超过",
-        // 达标线往计划一侧取整（比例取 0.1%，时长取 1 秒），写出来的数一定够用
-        toward = (range: NonNullable<typeof a>, value: number) => {
-          const step =
-              range.effect.op === "reduce" || isRatio(range.effect.param)
-                ? 0.001
-                : range.effect.param === "fit"
-                  ? 1
-                  : 1 / 3600,
+        // 达标线的写法。比例与界面“至少兑现”一栏、“关键措施与指标要求”一页用同一个格式（两位小数），
+        // 同一条线在各处是同一个数；时长和 FIT 往计划一侧取整到 1 秒、1 FIT，写出来的数一定够用。
+        limitText = (range: NonNullable<typeof a>, value: number) => {
+          if (range.effect.op === "reduce") return "降低 " + percent(value);
+          if (isRatio(range.effect.param))
+            return formatParam(range.effect.param, value);
+          const step = range.effect.param === "fit" ? 1 : 1 / 3600,
             scaled = value / step;
-          return (
+          return effectText(
+            range.effect,
             (range.hi > range.lo
               ? Math.ceil(scaled - 1e-9)
-              : Math.floor(scaled + 1e-9)) * step
+              : Math.floor(scaled + 1e-9)) * step,
           );
         },
         needText = (
@@ -1461,7 +1828,7 @@ export function buildBrief(
             ? `${name}保持现状即可`
             : need.kind === "none"
               ? `${name}做到 ${effectText(range.effect, range.hi)} 也不够`
-              : `${name}${bound(range)} ${effectText(range.effect, toward(range, need.value))}`,
+              : `${name}${bound(range)} ${limitText(range, need.value)}`,
         prims: Prim[] = [],
         gx = LEFT,
         headW = 1.9,
@@ -1578,6 +1945,16 @@ export function buildBrief(
           ),
         );
       } else {
+        const singleRows = rowValues.map((va) => {
+          const value = at(va, null);
+          return {
+            name: `${nameA} ${effectText(a.effect, va)}`,
+            value,
+            // 和目标只差一点时多写一位，看得出在线上还是线下
+            label: percentAgainst(value, target),
+            color: value >= target ? C.green : C.bad,
+          };
+        });
         prims.push(
           text(
             gx,
@@ -1588,29 +1965,18 @@ export function buildBrief(
             12.5,
             { bold: true, color: C.ink },
           ),
-          ...hbars(
-            gx,
-            TOP + 0.75,
-            gridW,
-            4,
-            rowValues.map((va) => {
-              const value = at(va, null);
-              return {
-                name: `${nameA} ${effectText(a.effect, va)}`,
-                value,
-                label: percent(value),
-                color: value >= target ? C.green : C.orange,
-              };
-            }),
-            {
-              nameW: 2.6,
-              labelW: 1.2,
-              rowH: 0.6,
-              max: 1,
+          ...hbars(gx, TOP + 0.75, gridW, 4, singleRows, {
+            nameW: 2.6,
+            labelW: 1.2,
+            rowH: 0.6,
+            ...zoomAxis(
+              singleRows.map((r) => r.value),
               target,
-              targetLabel: "目标 " + percent(target),
-            },
-          ).prims,
+            ),
+            target,
+            targetLabel: "目标 " + percent(target),
+            axisNote: true,
+          }).prims,
         );
       }
       const reachable =
@@ -1627,7 +1993,7 @@ export function buildBrief(
             ? `关键立项点：“${key.name}”` +
               (b ? `${nameB} ${effectText(b.effect, planB!)}时，` : "的") +
               needText(a, needA, nameA)
-            : `关键立项点：只把“${key.name}”做到头也只到 ${percent(bestValue, 1)}，还要配合其他措施`,
+            : `关键立项点：只把“${key.name}”做到头也只到 ${percent(bestValue)}，还要配合其他措施`,
         `“${key.name}”保持现状时，措施库里其余措施全部做足只到 ${percent(restCeiling)}${stageLead ? `；那时剩余故障损失的 ${stageLead}` : ""}。`,
         [
           ...prims,
@@ -1648,7 +2014,7 @@ export function buildBrief(
               },
               {
                 head: "按计划做到：",
-                text: `系统可用度 ${percent(planValue)}，${planValue >= target ? `比目标高 ${((planValue - target) * 100).toFixed(2)} pp` : `距目标还差 ${((target - planValue) * 100).toFixed(2)} pp`}${key.enabled ? "" : "（这项措施目前没有启用，表里按启用它来算）"}。`,
+                text: `系统可用度 ${percent(planValue)}，${planValue >= target ? `比目标高 ${gapPoints(planValue - target)}` : `距目标还差 ${gapPoints(target - planValue)}`}${key.enabled ? "" : "（这项措施目前没有启用，表里按启用它来算）"}。`,
               },
               {
                 head: "怎么读这张表：",
@@ -1666,6 +2032,10 @@ export function buildBrief(
 
   // ---------- 3 现状与差距 ----------
   {
+    const allowed = Math.max(168 * (1 - target), 1e-9),
+      ratio = before.lossHoursPerWeek / allowed,
+      // 不到 10 倍时多写一位：1.8 倍不能写成 2 倍
+      overTimes = count(ratio, ratio >= 10 ? 0 : 1);
     const rows = worst.slice(0, 8).map((m) => {
       const gap = baselineGaps.find((g) => g.id === m.id)!,
         budget = (gap.budgetHours * 168) / scenario.hours;
@@ -1678,7 +2048,7 @@ export function buildBrief(
       };
     });
     add(
-      `现状：每周损失 ${hours(before.lossHoursPerWeek)}，是目标允许值的 ${(before.lossHoursPerWeek / Math.max(168 * (1 - target), 1e-9)).toFixed(0)} 倍`,
+      `现状：每周损失 ${hours(before.lossHoursPerWeek)}，是目标允许值的 ${overTimes} 倍`,
       `每周损失 = 故障频次 × 单次等效损失 × 运行时间占比。损失最大的是 ${worst
         .slice(0, 3)
         .map((m) => m.name)
@@ -1731,16 +2101,11 @@ export function buildBrief(
 
   // ---------- 4 差距从哪边补 ----------
   {
-    const multiple = (value: number) =>
-      value >= 100
-        ? value.toFixed(0) + "×"
-        : value >= 10
-          ? value.toFixed(1) + "×"
-          : value.toFixed(2) + "×";
-    const rows = baselineGaps
+    const multiple = multipleText;
+    // 超预算的模块：与第 2 步界面同一个口径（现状损失 ÷ 预算 > 1），先数全，再取倍数最大的几个画图
+    const over = baselineGaps
       .filter((gap) => Number.isFinite(gap.usage) && gap.usage > 1)
       .sort((a, b) => b.usage - a.usage)
-      .slice(0, 9)
       .map((gap) => {
         const reach = potential.get(gap.id) ?? {
             component: 0,
@@ -1771,19 +2136,33 @@ export function buildBrief(
           tone: s <= 1 || c <= 1 ? C.green : both <= 1 ? C.warn : C.bad,
         };
       });
-    const systemFirst = rows.filter(
-      (r) => r.cut.system >= r.cut.component,
-    ).length;
+    const rows = over.slice(0, 9),
+      systemFirst = over.filter((r) => r.cut.system >= r.cut.component).length,
+      reached = over.filter((r) => r.both <= 1).length;
     if (rows.length)
       add(
-        `差距从哪边补：${systemFirst >= rows.length - systemFirst ? "主要靠缩短单次损失，降频次补其余" : "主要靠降低频次，缩短单次损失补其余"}`,
-        `每个模块三根横条，从现状（竖线）向左画到“措施库里这一边全部做足”能压到的位置，进入绿色区域即回到预算以内。${rows.length} 个超预算模块里 ${systemFirst} 个主要靠缩短单次损失。`,
+        `差距从哪边补：${systemFirst >= over.length - systemFirst ? "主要靠缩短单次损失，降频次补其余" : "主要靠降低频次，缩短单次损失补其余"}`,
+        // 只留两行：读图方法和结论；“图里画的是前几个”写在图例那一行的右边
+        `三根横条从现状（竖线）向左画到这一边的措施全部做足能压到的位置，进入绿色区域即回到预算以内。现状超预算的 ${over.length} 个模块里${over.length < baselineGaps.length ? `（共 ${baselineGaps.length} 个模块）` : ""}，${systemFirst} 个主要靠缩短单次损失，${over.length - systemFirst} 个主要靠降低频次；两边都做之后 ${reached} 个能回到预算以内。`,
         [
           ...legend(LEFT, TOP - 0.1, [
             [C.blue, "只降频次（组件级措施全做）"],
             [C.orange, "只缩短单次损失（系统级措施全做）"],
             [C.green, "两边都做"],
           ]),
+          ...(over.length > rows.length
+            ? [
+                text(
+                  RIGHT - 5,
+                  TOP - 0.1,
+                  5,
+                  0.28,
+                  `图中是超预算倍数最大的前 ${rows.length} 个，共 ${over.length} 个`,
+                  11,
+                  { color: C.ink2, align: "right", valign: "middle" },
+                ),
+              ]
+            : []),
           ...leverChart(LEFT, TOP + 0.3, WIDTH, BOTTOM - TOP - 0.3, rows),
         ],
       );
@@ -2012,7 +2391,7 @@ export function buildBrief(
             top,
             1.2,
             rowH,
-            points(sequence.get(m.id) ?? 0),
+            changePoints(sequence.get(m.id) ?? 0),
             11.5,
             {
               bold: true,
@@ -2088,18 +2467,26 @@ export function buildBrief(
         },
       ],
       // 组件级措施去掉的多是恢复较快的故障，剩下的故障平均单次损失可能反而变长
-      mixShift = afterComponent.mttrHours > before.mttrHours * 1.05;
+      mixShift = afterComponent.mttrHours > before.mttrHours * 1.05,
+      // 系统级措施一般不改 MTBF；把故障接住、不再打断任务的（如无感恢复）会让它变长
+      mtbfSame =
+        Math.abs(after.mtbfHours - afterComponent.mtbfHours) <
+        afterComponent.mtbfHours * 0.005;
     add(
       `先升 MTBF 再降 MTTR：${stageText}`,
       `组件级措施把 MTBF 从 ${duration(before.mtbfHours)} 提到 ${duration(afterComponent.mtbfHours)}，可用度到 ${percent(afterComponent.availability)}；在此基础上系统级措施把单次等效损失从 ${duration(afterComponent.mttrHours)} 缩到 ${duration(after.mttrHours)}${reserveText ? `、${reserveText}` : ""}，可用度到 ${percent(after.availability)}。`,
       [
-        ...hbars(LEFT, TOP + 0.6, WIDTH * 0.6, 3.0, rows, {
+        ...hbars(LEFT, TOP + 0.6, WIDTH * 0.6, 2.55, rows, {
           nameW: 3.3,
           labelW: 2.5,
-          rowH: 0.95,
-          max: 1,
+          rowH: 0.85,
+          ...zoomAxis(
+            rows.map((r) => r.value),
+            target,
+          ),
           target,
           targetLabel: "目标 " + percent(target),
+          axisNote: true,
         }).prims,
         ...kpi(
           LEFT,
@@ -2141,11 +2528,11 @@ export function buildBrief(
           [
             {
               head: `第一段 · ${measureLayerNames.component}（升 MTBF）：`,
-              text: `${component.map((m) => m.name).join("、")}。每卡 FIT 从 ${Math.round(before.fitPerCard)} 降到 ${Math.round(afterComponent.fitPerCard)}，MTBF ${duration(before.mtbfHours)} → ${duration(afterComponent.mtbfHours)}，可用度 ${points(stageGain.component)}。`,
+              text: `${component.map((m) => m.name).join("、")}。每卡 FIT 从 ${fit(before.fitPerCard)} 降到 ${fit(afterComponent.fitPerCard)}，MTBF ${duration(before.mtbfHours)} → ${duration(afterComponent.mtbfHours)}，可用度 ${points(stageGain.component)}。`,
             },
             {
               head: `第二段 · ${measureLayerNames.system}（${reserveCut ? "降 MTTR、减少备卡冗余" : "降 MTTR"}）：`,
-              text: `检测、恢复、隔离与弹性、检查点${reserveCut ? "、备卡冗余" : ""}共 ${system.length} 项，MTBF 不变，单次等效损失 ${duration(afterComponent.mttrHours)} → ${duration(after.mttrHours)}${reserveText ? `，${reserveText}` : ""}，可用度 ${points(stageGain.system)}。`,
+              text: `检测、恢复、隔离与弹性、检查点${reserveCut ? "、备卡冗余" : ""}共 ${system.length} 项，${mtbfSame ? "MTBF 不变" : `MTBF ${duration(afterComponent.mtbfHours)} → ${duration(after.mtbfHours)}（被接住、不再打断任务的故障不算中断）`}，单次等效损失 ${duration(afterComponent.mttrHours)} → ${duration(after.mttrHours)}${reserveText ? `，${reserveText}` : ""}，可用度 ${points(stageGain.system)}。`,
             },
             ...(mixShift
               ? [
@@ -2157,7 +2544,7 @@ export function buildBrief(
               : []),
             {
               head: "到目标还要多少：",
-              text: `MTBF ${duration(afterComponent.mtbfHours)}、与故障无关的损耗（公共开销${after.reserve ? "和备卡冗余" : ""}）${percent(after.overhead)} 时，${percent(target)} 允许的单次等效损失是 ${duration(((1 - after.overhead) / target - 1) * afterComponent.mtbfHours)}；方案做到 ${duration(after.mttrHours)}。`,
+              text: `MTBF ${duration(after.mtbfHours)}、与故障无关的损耗（公共开销${after.reserve ? "和备卡冗余" : ""}）${percent(after.overhead)} 时，${percent(target)} 允许的单次等效损失是 ${duration(((1 - after.overhead) / target - 1) * after.mtbfHours)}；方案做到 ${duration(after.mttrHours)}。`,
             },
           ],
           12,
@@ -2169,8 +2556,7 @@ export function buildBrief(
 
   // ---------- 7 组合收益 ----------
   if (path.steps.length) {
-    // 路径只收有提升的措施；已启用但在这组里没有提升（甚至为负）的措施接在后面，
-    // 这样瀑布的终点就是方案的可用度
+    // 路径里没有排进去的已启用措施（正常情况下没有）接在最后，保证瀑布的终点就是方案的可用度
     const chosen = new Set(path.steps.map((s) => s.id)),
       extra: { name: string; category: Measure["category"]; gain: number }[] =
         [];
@@ -2184,21 +2570,32 @@ export function buildBrief(
         gain: evaluate(chosen) - before,
       });
     }
-    // 提升不足 0.05 pp 的（如现状已具备、参数不改进的机制）不单独画，也不计入“其余几项”
-    const negative = extra.filter((s) => s.gain < -NEGLIGIBLE_DROP),
-      material = path.steps.filter((s) => s.gain >= NEGLIGIBLE_DROP),
-      major = material
-        .filter((s) => s.gain >= 0.005 || layerOf(s.category) === "component")
-        .slice(0, 10),
-      rest = [
-        ...material.filter((s) => !major.includes(s)),
-        ...extra.filter((s) => s.gain >= NEGLIGIBLE_DROP),
+    // 每一段里提升大的逐项画；其余的（包括提升不足 0.05 pp 的）并成这一段末尾的一根“其余 N 项”，
+    // 不丢任何一项：每一行的累计值都是做到这里的可用度，最后一行就是方案的可用度。
+    const steps = [
+        ...path.steps.map((s) => ({
+          name: s.name,
+          category: s.category,
+          gain: s.gain,
+          stage: pathStageOf(model.measures.find((m) => m.id === s.id)!),
+        })),
+        ...extra.map((s) => ({ ...s, stage: "extra" as const })),
       ],
-      restGain = rest.reduce((sum, s) => sum + s.gain, 0),
-      // 没画出来的那几项的提升并进终点，瀑布的终点仍是方案的可用度
-      unseen =
-        [...path.steps, ...extra].reduce((sum, s) => sum + s.gain, 0) -
-        [...major, ...rest, ...negative].reduce((sum, s) => sum + s.gain, 0),
+      negative = steps.filter((s) => s.gain < -NEGLIGIBLE_DROP),
+      // 单独画的门槛：0.5 pp；总提升本身只有一两个百分点时按总提升的 5% 算，不然整段都并成一根
+      floor = Math.max(NEGLIGIBLE_DROP, Math.min(0.005, totalGain * 0.05)),
+      // 单独画的：组件级里看得出提升的，和提升不低于门槛的；太多时只留提升最大的 10 项
+      major = new Set(
+        steps
+          .filter(
+            (s) =>
+              s.gain >= floor ||
+              (s.gain >= NEGLIGIBLE_DROP &&
+                layerOf(s.category) === "component"),
+          )
+          .sort((x, y) => y.gain - x.gain)
+          .slice(0, 10),
+      ),
       rows: {
         name: string;
         sub: string;
@@ -2211,13 +2608,26 @@ export function buildBrief(
       rows.push({ name, sub, from: level, to: level + gain, color });
       level += gain;
     };
-    for (const s of major) push(s.name, layerName(s), s.gain, layerColor(s));
-    if (rest.length)
-      push(`其余 ${rest.length} 项`, "每项不到 0.5 pp", restGain, C.grey);
-    for (const s of negative)
-      push(s.name, "在这组措施里是负收益", s.gain, C.bad);
+    for (const stage of [...new Set(steps.map((s) => s.stage))]) {
+      const group = steps.filter((s) => s.stage === stage),
+        rest = group.filter((s) => !major.has(s) && !negative.includes(s));
+      for (const s of group)
+        if (major.has(s)) push(s.name, layerName(s), s.gain, layerColor(s));
+        else if (negative.includes(s))
+          push(s.name, "在这组措施里是负收益", s.gain, C.bad);
+      if (rest.length)
+        push(
+          `其余 ${rest.length} 项`,
+          (layerOf(rest[0].category) === "component" ? "组件级" : "系统级") +
+            (rest.every((s) => s.gain < floor)
+              ? `，每项不到 ${Number((floor * 100).toFixed(2))} pp`
+              : "，提升排在后面的"),
+          rest.reduce((sum, s) => sum + s.gain, 0),
+          C.grey,
+        );
+    }
     add(
-      `组合收益：${stageText}，逐项叠加到 ${percent(level + unseen)}`,
+      `组合收益：${stageText}，逐项叠加到 ${percent(level)}`,
       `先做组件级措施（升 MTBF），再做系统级措施（降 MTTR${reserveCut ? "、减少备卡冗余" : ""}）；每一段内各项不分先后，这一段的提升在段内各项之间平等分摊，已扣除措施之间的重叠。${
         negative.length
           ? `${negative.map((s) => `“${s.name}”`).join("、")}在这组措施里是负收益（合计 ${points(negative.reduce((sum, s) => sum + s.gain, 0))}）。`
@@ -2256,7 +2666,7 @@ export function buildBrief(
       shapleyRows = shown.map((m) => ({
         name: m.name,
         value: share.get(m.id)!.shapley,
-        label: points(share.get(m.id)!.shapley),
+        label: changePoints(share.get(m.id)!.shapley),
         color: layerColor(m),
       })),
       critical = [...enabled]
@@ -2267,69 +2677,98 @@ export function buildBrief(
         return {
           name: m.name,
           value: without,
-          label: `${percentAgainst(without, target)}（${points(-share.get(m.id)!.marginal)}）`,
-          color: need.get(m.id)?.must ? C.bad : C.green,
+          label: `${percentAgainst(without, target)}（${changePoints(-share.get(m.id)!.marginal)}）`,
+          // 低于目标的红色；仍达标但留不足稳健余量的橙色；其余绿色
+          color:
+            without < target ? C.bad : need.get(m.id)?.must ? C.warn : C.green,
         };
       }),
-      half = (WIDTH - 0.4) / 2;
+      // 右图的差别往往只有零点几个百分点：多给它一些宽度
+      leftW = 5.0,
+      rightX = LEFT + leftW + 0.4,
+      rightW = WIDTH - leftW - 0.4,
+      dropBars = hbars(
+        rightX,
+        TOP + 0.75,
+        rightW,
+        BOTTOM - TOP - 1.5,
+        dropRows,
+        {
+          nameW: 2.5,
+          labelW: 2.15,
+          // 横轴不从 0 起，才看得出各项之间的差别
+          ...zoomAxis(
+            [...dropRows.map((r) => r.value), after.availability],
+            target,
+          ),
+          target,
+          targetLabel: "目标 " + percent(target),
+          axisNote: true,
+        },
+      ),
+      robust = Math.min(0.999999, target + margin),
+      // 方案本身有没有高出稳健目标
+      spare = after.availability >= robust,
+      basis = `对照稳健目标 ${percentAgainst(robust, target)}（目标 ${percent(target)} 之上留 ${marginText} 余量，${marginSource}）判断：`;
     add(
       !mustList.length
         ? "各措施的贡献，以及去掉任何一项的后果"
         : met
           ? thinList.length
-            ? `哪些必须做：方案 ${percent(after.availability)} 没有多余的稳健余量，这 ${mustList.length} 项缺一不可`
+            ? spare
+              ? `哪些必须做：这 ${mustList.length} 项去掉任何一项，都会跌破目标或留不足稳健余量`
+              : `哪些必须做：方案 ${percent(after.availability)} 没有多余的稳健余量，这 ${mustList.length} 项缺一不可`
             : `哪些必须做：去掉这 ${mustList.length} 项中的任何一项都会跌破目标`
           : `哪些必须做：方案没有余量，去掉这 ${mustList.length} 项中的任何一项差距都会拉大`,
-      `左图把总提升 ${points(totalGain)} 按 Shapley 值分摊到各项措施；右图是“只去掉这一项、其余照做”系统可用度会掉到多少。` +
-        (mustList.length
-          ? met
-            ? thinList.length
-              ? `对照稳健目标（目标 ${percent(target)} 之上留 ${marginText} 余量，用来覆盖窗口之间的波动）判断：` +
-                (mustList.length > thinList.length
-                  ? `${mustList.length - thinList.length} 项去掉后跌破目标，${thinList.length} 项去掉后虽然达标、但留不足稳健余量，都必须做（下降不到 0.05 pp 的不算）。`
-                  : "去掉其中任何一项都留不足稳健余量（下降不到 0.05 pp 的不算）。")
-              : "去掉后跌破目标的必须做。"
-            : `当前方案 ${percent(after.availability)}，本身还差 ${((target - after.availability) * 100).toFixed(2)} pp，去掉后可用度会下降的都必须做（下降不到 0.05 pp 的不算）。`
-          : ""),
+      // 两张图各画什么写在图的小标题里，这里只留判断的依据（两行以内）
+      met
+        ? basis +
+            (!mustList.length
+              ? "单独去掉任何一项都仍留有稳健余量。"
+              : thinList.length
+                ? (mustList.length > thinList.length
+                    ? `${mustList.length - thinList.length} 项去掉后跌破目标，${thinList.length} 项去掉后虽然达标、但留不足稳健余量，都必须做`
+                    : "去掉其中任何一项都留不足稳健余量") +
+                  (spare ? "。" : "（下降不到 0.05 pp 的不算）。")
+                : "去掉后跌破目标的必须做。")
+        : mustList.length
+          ? `当前方案 ${percent(after.availability)}，本身还差 ${gapPoints(target - after.availability)}，去掉后可用度会下降的都必须做（下降不到 0.05 pp 的不算）。`
+          : "左图是各项措施分摊到的提升，右图是只去掉一项、其余照做时系统可用度会掉到多少。",
       [
-        text(LEFT, TOP - 0.02, half, 0.3, "各措施的分摊贡献（百分点）", 12.5, {
-          bold: true,
-          color: C.ink,
-        }),
-        ...hbars(LEFT, TOP + 0.4, half, BOTTOM - TOP - 0.5, shapleyRows, {
+        text(
+          LEFT,
+          TOP - 0.02,
+          leftW,
+          0.3,
+          `总提升 ${points(totalGain)} 按 Shapley 值分摊到各项`,
+          12.5,
+          {
+            bold: true,
+            color: C.ink,
+          },
+        ),
+        ...hbars(LEFT, TOP + 0.4, leftW, BOTTOM - TOP - 0.5, shapleyRows, {
           nameW: 2.5,
-          labelW: 1.2,
+          labelW: 1.1,
         }).prims,
         text(
-          LEFT + half + 0.4,
+          rightX,
           TOP - 0.02,
-          half,
+          rightW,
           0.3,
-          "去掉这一项后的系统可用度",
+          "只去掉这一项、其余照做时的系统可用度",
           12.5,
-          { bold: true, color: C.ink },
-        ),
-        ...hbars(
-          LEFT + half + 0.4,
-          TOP + 0.75,
-          half,
-          BOTTOM - TOP - 0.85,
-          dropRows,
           {
-            nameW: 2.3,
-            labelW: 2.25,
-            // 横轴不从 0 起，才看得出各项之间的差别
-            min: Math.max(
-              0,
-              Math.floor(
-                (Math.min(...dropRows.map((r) => r.value)) - 0.04) * 20,
-              ) / 20,
-            ),
-            max: 1,
-            target,
-            targetLabel: "目标 " + percent(target),
+            bold: true,
+            color: C.ink,
           },
-        ).prims,
+        ),
+        ...dropBars.prims,
+        ...legend(rightX, dropBars.bottom + 0.36, [
+          [C.bad, "低于目标"],
+          [C.warn, "达标但留不足稳健余量"],
+          [C.green, "其余"],
+        ]),
       ],
     );
   }
@@ -2340,8 +2779,14 @@ export function buildBrief(
       const degree = minimum.get(m.id),
         effect = m.effects[0],
         base = baseValue(model, m, effect.param),
-        floor =
-          degree === null || degree === undefined
+        floor = harmful.includes(m)
+          ? ((trade) =>
+              trade.fewer
+                ? `去掉后可用度高 ${gapPoints(trade.rise)}，但 MTBF ${fromTo(duration(after.mtbfHours), duration(trade.mtbf))}：它把中断换成降级运行`
+                : `去掉后可用度高 ${gapPoints(trade.rise)}，需核对参数`)(
+              tradeOf(m),
+            )
+          : degree === null || degree === undefined
             ? need.get(m.id)?.must
               ? `必须做（去掉后 ${points(-need.get(m.id)!.drop)}）`
               : "去掉后几乎不变"
@@ -2353,7 +2798,7 @@ export function buildBrief(
                   : "可作为余量"
               : `必须做，兑现 ≥ ${percent(degree, 0)}` +
                 (base !== null && effect.op !== "add"
-                  ? `（${higherIsBetter(effect.param) ? "≥" : "≤"} ${paramText(effect.param, applyEffect(effect, base, m.applicability * degree))}）`
+                  ? `（${higherIsBetter(effect.param) ? "≥" : "≤"} ${formatParam(effect.param, applyEffect(effect, base, m.applicability * degree))}）`
                   : "");
       return [
         String(index + 1),
@@ -2366,7 +2811,7 @@ export function buildBrief(
           need.get(m.id)?.must)
           ? { text: floor, bold: true, color: C.bad }
           : floor,
-        points(share.get(m.id)!.shapley),
+        changePoints(share.get(m.id)!.shapley),
         evidenceStateNames[m.evidence],
       ];
     });
@@ -2380,7 +2825,7 @@ export function buildBrief(
             .join("、")}几乎没有打折余地，是立项后要重点保证的指标。`
         : met
           ? "“最低要求”是其余各项按计划兑现时，这一项至少要兑现多少仍能达标；比例越接近 100%，越没有打折的余地。"
-          : `当前方案做足也还差 ${((target - after.availability) * 100).toFixed(2)} pp，没有余量：逐项去掉重新评估，去掉后可用度会下降的 ${mustList.length} 项都必须做足。`,
+          : `当前方案做足也还差 ${gapPoints(target - after.availability)}，没有余量：逐项去掉重新评估，去掉后可用度会下降的 ${mustList.length} 项都必须做足。`,
       [
         {
           t: "table",
@@ -2399,8 +2844,7 @@ export function buildBrief(
 
   // ---------- 设计甜点 ----------
   if (enabled.length) {
-    const margin = verification?.design.robustMargin ?? ROBUST_MARGIN,
-      route = sweetRoute(model, margin),
+    const route = sweetRoute(model, margin),
       kinds = {
         add: "启用",
         release: "纳入设计",
@@ -2408,21 +2852,76 @@ export function buildBrief(
         remove: "去掉",
         relax: "放宽",
       } as const,
-      count = (kind: keyof typeof kinds) =>
+      moveCount = (kind: keyof typeof kinds) =>
         route.moves.filter((m) => m.kind === kind).length,
       summary = [
-        count("add") && `启用 ${count("add")} 项`,
-        count("release") && `把 ${count("release")} 项暂不优化的措施纳入设计`,
-        count("tighten") && `加码 ${count("tighten")} 个参数`,
-        count("remove") && `去掉 ${count("remove")} 项`,
-        count("relax") && `放宽 ${count("relax")} 个参数`,
+        moveCount("add") && `启用 ${moveCount("add")} 项`,
+        moveCount("release") &&
+          `把 ${moveCount("release")} 项暂不优化的措施纳入设计`,
+        moveCount("tighten") && `加码 ${moveCount("tighten")} 个参数`,
+        moveCount("remove") && `去掉 ${moveCount("remove")} 项`,
+        moveCount("relax") && `放宽 ${moveCount("relax")} 个参数`,
       ]
         .filter(Boolean)
         .join("、"),
-      limit = route.moves.length > 10 ? 9 : 10,
-      shown = route.moves.slice(0, limit),
       valueText = (move: (typeof route.moves)[number], value: number) =>
-        effectText({ param: move.param!, op: move.op!, value }, value);
+        effectText({ param: move.param!, op: move.op!, value }, value),
+      // 路线里“去掉后可用度反而升高”的一步要说清代价，不能只当成白得的提升
+      tradeMoves = harmful.filter((m) =>
+        route.moves.some((move) => move.kind === "remove" && move.id === m.id),
+      ),
+      pairs = shapleyInteractions(model).pairs,
+      overlap = pairs.find((p) => p.value < -0.002),
+      synergy = pairs.find((p) => p.value > 0.002),
+      interact = [
+        overlap &&
+          `重叠最大的是“${nameOf(overlap.a)}”和“${nameOf(overlap.b)}”（${points(overlap.value)}），两项省的是同一段损失`,
+        synergy &&
+          `互补最强的是“${nameOf(synergy.a)}”和“${nameOf(synergy.b)}”（${points(synergy.value)}）`,
+      ]
+        .filter(Boolean)
+        .join("；"),
+      // 稳健目标和方案往往只差零点几个百分点：可用度一律写两位小数
+      robustText = percentAgainst(route.robust, target),
+      notes = [
+        ...(interact
+          ? [{ head: "措施之间的相互作用：", text: interact + "。" }]
+          : []),
+        ...(tradeMoves.length
+          ? [
+              {
+                head: "去掉后可用度升高的一步：",
+                text:
+                  tradeMoves
+                    .map((m) => `“${m.name}”${tradeText(m)}`)
+                    .join("；") +
+                  "。去不去掉要看更看重可用度还是中断次数，不是白得的提升。",
+              },
+            ]
+          : []),
+        {
+          head: "怎么用这条路线：",
+          text:
+            route.direction === "up"
+              ? "每个参数不越过措施里写明的上限；没有写上限的，最多在计划值的基础上再走完剩余改进空间的一半。加码后的取值超出了原计划，立项前要确认技术上做得到；各参数“再走 10%”被当作同样的一步，没有计入实现成本，这是一条可行路线，不是唯一解。"
+              : "去掉和放宽省下的是投入；可以按实际成本换成别的组合，只要仍不低于稳健目标。",
+        },
+      ],
+      notesHeight = notes.reduce(
+        (sum, item) =>
+          sum +
+          lineCount(item.head + item.text, 11.5, WIDTH - 0.28) *
+            lineHeight(11.5) +
+          0.1,
+        0,
+      ),
+      // 表格能放几行：页面高度减去下面几条说明，每行约 0.33 英寸，再去掉表头
+      room = Math.max(
+        3,
+        Math.min(10, Math.floor((BOTTOM - TOP - 0.2 - notesHeight) / 0.33) - 1),
+      ),
+      limit = route.moves.length > room ? room - 1 : room,
+      shown = route.moves.slice(0, limit);
     let running = route.from;
     const rows: Cell[][] = shown.map((move, index) => {
       running += move.gain;
@@ -2447,47 +2946,33 @@ export function buildBrief(
             : move.kind === "release"
               ? "解除“暂不优化”，按计划值启用"
               : "按计划值启用",
-        points(move.gain),
+        changePoints(move.gain),
         percent(running),
       ];
     });
     if (route.moves.length > limit)
       rows.push([
-        "…",
-        "",
-        `其余 ${route.moves.length - limit} 步`,
         "",
         "",
-        points(route.availability - running),
+        `其余 ${route.moves.length - limit} 步（共 ${route.moves.length} 步，完整路线见工具第 3 步）`,
+        "",
+        "",
+        changePoints(route.availability - running),
         percent(route.availability),
       ]);
-    const pairs = shapleyInteractions(model).pairs,
-      overlap = pairs.find((p) => p.value < -0.002),
-      synergy = pairs.find((p) => p.value > 0.002),
-      interact = [
-        overlap &&
-          `重叠最大的是“${nameOf(overlap.a)}”和“${nameOf(overlap.b)}”（${points(overlap.value)}），两项省的是同一段损失`,
-        synergy &&
-          `互补最强的是“${nameOf(synergy.a)}”和“${nameOf(synergy.b)}”（${points(synergy.value)}）`,
-      ]
-        .filter(Boolean)
-        .join("；"),
-      // 起点和终点在一位小数下看不出差别时（如 95.98% → 96.01%）写到两位
-      sweetDigits =
-        percent(route.from, 1) === percent(route.availability, 1) ? 2 : 1;
     add(
       route.direction === "up"
         ? route.reached
-          ? `设计甜点：${summary}，可从 ${percent(route.from, sweetDigits)} 提到 ${percent(route.availability, sweetDigits)}，达到稳健目标`
-          : `设计甜点：措施库做足并加码也只到 ${percent(route.availability, 1)}，离稳健目标还差 ${((route.robust - route.availability) * 100).toFixed(2)} pp`
+          ? `设计甜点：${summary}，可从 ${percent(route.from)} 提到 ${percent(route.availability)}，达到稳健目标`
+          : `设计甜点：措施库做足并加码也只到 ${percent(route.availability)}，离稳健目标还差 ${gapPoints(route.robust - route.availability)}`
         : route.direction === "down"
           ? route.moves.length
-            ? `设计甜点：方案比稳健目标高 ${((route.from - route.robust) * 100).toFixed(2)} pp，可以${summary}`
-            : `设计甜点：方案比稳健目标高 ${((route.from - route.robust) * 100).toFixed(2)} pp，余量不大，不需要调整`
-          : `设计甜点：方案正好落在稳健目标 ${percent(route.robust, 1)} 上`,
-      `稳健目标 = 目标 ${percent(target)} + 余量 ${points(margin).replace("+", "")}（${verification?.design.robustMargin !== undefined ? "取自独立仿真的窗口波动" : "未运行验证，暂取 1 pp"}）：均值只是刚好达标时，会有相当一部分周不达标。` +
+            ? `设计甜点：方案比稳健目标高 ${gapPoints(route.from - route.robust)}，可以${summary}`
+            : `设计甜点：方案比稳健目标高 ${gapPoints(route.from - route.robust)}，余量不大，不需要调整`
+          : `设计甜点：方案正好落在稳健目标 ${robustText} 上`,
+      `稳健目标 ${robustText} = 目标 ${percent(target)} + 余量 ${marginText}（${marginSource}；与“哪些必须做”一页是同一个余量）。` +
         (route.direction === "up"
-          ? "先不加机制，只把已启用措施的参数加码，够了就停；不够再补措施。每个参数不越过它实际能做到的上限（如静默故障检出率最多 95%）；没有给上限的，最多在计划值的基础上再走完剩余改进空间的一半。"
+          ? "先不加机制，只把已启用措施的参数加码，够了就停；不够再补措施。"
           : route.direction === "down"
             ? "先去掉证据最弱的措施，再放宽损失最小的参数，余量用完为止。"
             : ""),
@@ -2527,18 +3012,7 @@ export function buildBrief(
           LEFT,
           rows.length ? TOP + 0.33 * (rows.length + 1) + 0.2 : TOP + 0.2,
           WIDTH,
-          [
-            ...(interact
-              ? [{ head: "措施之间的相互作用：", text: interact + "。" }]
-              : []),
-            {
-              head: "怎么用这条路线：",
-              text:
-                route.direction === "up"
-                  ? "加码后的取值超出了原计划，立项前要确认技术上做得到；各参数“再走 10%”被当作同样的一步，没有计入实现成本，这是一条可行路线，不是唯一解。"
-                  : "去掉和放宽省下的是投入；可以按实际成本换成别的组合，只要仍不低于稳健目标。",
-            },
-          ],
+          notes,
           11.5,
           0.1,
         ).prims,
@@ -2547,107 +3021,156 @@ export function buildBrief(
   }
 
   // ---------- 10 验证 ----------
-  {
+  if (verification) {
     const stateText = { pass: "通过", warn: "待确认", fail: "未通过" } as const,
-      stateColor = { pass: C.green, warn: C.warn, fail: C.bad } as const;
-    add(
-      verification
-        ? `独立仿真验证：均值 ${percent(verification.design.mean)}，${verification.verdict === "pass" ? "全部判定通过" : verification.verdict === "warn" ? "数值达标，仍有待确认项" : "有判定未通过"}`
-        : "验证：方案数值来自解析评估，独立仿真待运行",
-      verification
-        ? `用与解析公式相互独立的事件仿真复算：${verification.trials.toLocaleString("zh-CN")} 个窗口，随机种子 ${verification.seed}。置信区间只反映抽样误差，不含参数本身的不确定性。`
-        : "第 4 步用与解析公式相互独立的事件仿真复算方案，并检查窗口波动、各模块预算和措施证据；立项前建议先运行一次。",
-      verification
+      stateColor = { pass: C.green, warn: C.warn, fail: C.bad } as const,
+      { design: simulated } = verification,
+      uncertainty = verification.uncertainty
+        ? uncertaintyText(verification.uncertainty)
+        : null,
+      notes = uncertainty
         ? [
-            ...kpi(
-              LEFT,
-              TOP,
-              2.85,
-              1.5,
-              "仿真均值",
-              percent(verification.design.mean),
-              `解析 ${percent(verification.analytic.design)}`,
-              verification.design.mean >= target ? C.green : C.bad,
-            ),
-            ...kpi(
-              LEFT + 3.09,
-              TOP,
-              2.85,
-              1.5,
-              "95% 置信区间",
-              `${percent(verification.design.interval[0], 1)}–${percent(verification.design.interval[1], 1)}`,
-              "均值的抽样误差范围",
-            ),
-            ...kpi(
-              LEFT + 6.18,
-              TOP,
-              2.85,
-              1.5,
-              "达到目标的窗口",
-              percent(verification.design.passRatio, 1),
-              `要求 ≥ ${percent(scenario.passRatio, 0)}`,
-              verification.design.passRatio >= scenario.passRatio
-                ? C.green
-                : C.bad,
-            ),
-            ...kpi(
-              LEFT + 9.27,
-              TOP,
-              2.86,
-              1.5,
-              "现状（仿真）",
-              percent(verification.baseline.mean),
-              `解析 ${percent(verification.analytic.baseline)}`,
-            ),
+            { head: "输入不准时：", text: uncertainty.summary },
             {
-              t: "table",
-              x: LEFT,
-              y: TOP + 1.8,
-              w: WIDTH,
-              colW: [2.6, 1.1, 8.43],
-              head: ["判定", "结果", "说明"],
-              rows: verification.checks.slice(0, 7).map((c): Cell[] => [
-                { text: c.title, bold: true },
-                {
-                  text: stateText[c.state],
-                  bold: true,
-                  color: stateColor[c.state],
-                },
-                clip(c.detail, 86),
-              ]),
-              size: 10.5,
+              head: "影响最大的输入：",
+              text: uncertainty.drivers.join("；") + "。",
             },
           ]
-        : bullets(
-            LEFT,
-            TOP + 0.1,
-            WIDTH,
-            [
-              {
-                head: "均值：",
-                text: "仿真得到的窗口可用度均值及其置信区间是否不低于目标。",
-              },
-              {
-                head: "窗口波动：",
-                text: `达到目标的窗口比例是否不低于 ${percent(scenario.passRatio, 0)}，避免“平均达标、多数窗口不达标”。`,
-              },
-              {
-                head: "一致性：",
-                text: "仿真与解析评估的差是否在抽样误差之内，相互校核公式和实现。",
-              },
-              {
-                head: "模块预算：",
-                text: "每个模块的仿真损失是否在分配给它的预算内。",
-              },
-              {
-                head: "证据：",
-                text: "标为“设计假设”“已立项待验证”的措施参数，需要工程实测确认。",
-              },
-            ],
-            14.5,
-          ).prims,
+        : [],
+      noteList = bullets(LEFT, TOP + 1.78, WIDTH, notes, 12, 0.12),
+      colW = [2.6, 1.0, 8.53],
+      // 判定说明原样写全，放不下就折行或换页，不截断
+      checkRows = verification.checks.map((c): Cell[] => [
+        { text: c.title, bold: true },
+        { text: stateText[c.state], bold: true, color: stateColor[c.state] },
+        c.detail,
+      ]),
+      checkTable = (y: number, rows: Cell[][]): Prim => ({
+        t: "table",
+        x: LEFT,
+        y,
+        w: WIDTH,
+        colW,
+        head: ["判定", "结果", "说明"],
+        rows,
+        size: 10.5,
+      }),
+      tableTop = notes.length ? noteList.bottom + 0.05 : TOP + 1.8,
+      onePage = tableTop + tableHeight(colW, checkRows, 10.5) <= BOTTOM + 0.05,
+      tally = (["pass", "warn", "fail"] as const)
+        .map((state) => ({
+          state,
+          n: verification.checks.filter((c) => c.state === state).length,
+        }))
+        .filter((item) => item.n > 0)
+        .map((item) => `${item.n} 项${stateText[item.state]}`)
+        .join("、");
+    add(
+      `仿真验证：均值 ${percent(simulated.mean)}，${verification.verdict === "pass" ? "全部判定通过" : verification.verdict === "warn" ? "数值达标，仍有待确认项" : "有判定未通过"}`,
+      `用事件仿真逐次抽样复算：${count(verification.trials)} 个窗口，随机种子 ${verification.seed}。仿真校核的是公式有没有算错和窗口之间的波动（verification）；模型与现网是否相符（validation）要靠实测数据，目前还没有做。`,
+      [
+        ...kpi(
+          LEFT,
+          TOP,
+          2.85,
+          1.5,
+          "仿真均值",
+          percent(simulated.mean),
+          `解析 ${percent(verification.analytic.design)}`,
+          simulated.mean >= target ? C.green : C.bad,
+        ),
+        ...kpi(
+          LEFT + 3.09,
+          TOP,
+          2.85,
+          1.5,
+          "均值的 95% 置信区间",
+          `${percent(simulated.interval[0])}–${percent(simulated.interval[1])}`,
+          "只反映抽样误差",
+        ),
+        ...kpi(
+          LEFT + 6.18,
+          TOP,
+          2.85,
+          1.5,
+          `达标窗口（要求 ≥ ${percent(scenario.passRatio, 0)}）`,
+          percent(simulated.passRatio, 1),
+          simulated.passInterval
+            ? `95% 置信区间 ${percent(simulated.passInterval[0], 1)}–${percent(simulated.passInterval[1], 1)}`
+            : `第 5 百分位窗口 ${percent(simulated.p05)}`,
+          simulated.passRatio >= scenario.passRatio ? C.green : C.bad,
+        ),
+        ...kpi(
+          LEFT + 9.27,
+          TOP,
+          2.86,
+          1.5,
+          "现状（仿真）",
+          percent(verification.baseline.mean),
+          `解析 ${percent(verification.analytic.baseline)}`,
+        ),
+        ...noteList.prims,
+        ...(onePage ? [checkTable(tableTop, checkRows)] : []),
+      ],
     );
-  }
+    if (!onePage) {
+      // 判定表单独成页；一页放不下时接着排
+      const pages: Cell[][][] = [[]];
+      for (const row of checkRows) {
+        const page = pages[pages.length - 1];
+        if (
+          page.length &&
+          TOP + tableHeight(colW, [...page, row], 10.5) > BOTTOM + 0.05
+        )
+          pages.push([row]);
+        else page.push(row);
+      }
+      pages.forEach((rows, index) =>
+        add(
+          `仿真验证：${verification.checks.length} 项判定，${tally}` +
+            (pages.length > 1 ? `（${index + 1} / ${pages.length}）` : ""),
+          "逐项判定的依据。置信区间只反映抽样误差；标为“设计假设”“已立项待验证”的措施，参数还要工程实测确认。",
+          [checkTable(TOP, rows)],
+        ),
+      );
+    }
+  } else
+    add(
+      "验证：方案数值来自解析评估，仿真验证待运行",
+      "第 4 步用事件仿真逐次抽样复算方案，并检查窗口波动、各模块预算和措施证据；立项前建议先运行一次。",
+      bullets(
+        LEFT,
+        TOP + 0.1,
+        WIDTH,
+        [
+          {
+            head: "均值：",
+            text: "仿真得到的窗口可用度均值及其置信区间是否不低于目标。",
+          },
+          {
+            head: "窗口波动：",
+            text: `达到目标的窗口比例是否不低于 ${percent(scenario.passRatio, 0)}，避免“平均达标、多数窗口不达标”。`,
+          },
+          {
+            head: "一致性：",
+            text: "仿真与解析评估的差是否在抽样误差之内，校核公式和实现有没有算错。",
+          },
+          {
+            head: "模块预算：",
+            text: "每个模块的仿真损失是否在分配给它的预算内。",
+          },
+          {
+            head: "证据：",
+            text: "标为“设计假设”“已立项待验证”的措施参数，需要工程实测确认。",
+          },
+          {
+            head: "校核的范围：",
+            text: "仿真校核的是公式有没有算错和窗口之间的波动（verification）；模型与现网是否相符（validation）要靠实测数据，目前还没有做。",
+          },
+        ],
+        14.5,
+      ).prims,
+    );
 
   // ---------- 11 风险与下一步 ----------
   {
@@ -2659,8 +3182,7 @@ export function buildBrief(
       tight = byShare.filter((m) => (minimum.get(m.id) ?? 0) > 0.9).slice(0, 4),
       over = designGaps.filter((g) => g.status === "over" || g.usage > 1),
       held = model.measures.filter((m) => m.hold && !m.enabled),
-      // 去掉后可用度反而更高的已启用措施
-      harmful = enabled.filter((m) => share.get(m.id)!.marginal < -0.0005),
+      keyChecks = tight.length ? tight : byShare.slice(0, 3),
       risks = [
         {
           head: "参数证据：",
@@ -2697,8 +3219,10 @@ export function buildBrief(
         ...(harmful.length
           ? [
               {
-                head: "负收益的措施：",
-                text: `${harmful.map((m) => `“${m.name}”（${points(share.get(m.id)!.marginal)}）`).join("、")}按现在的参数去掉后可用度反而更高，需要核对它的参数或作用方式。`,
+                head: "去掉后可用度反而更高的措施：",
+                text:
+                  harmful.map((m) => `“${m.name}”${tradeText(m)}`).join("；") +
+                  "。留不留要看更看重可用度还是中断次数。",
               },
             ]
           : []),
@@ -2712,7 +3236,7 @@ export function buildBrief(
           : []),
         {
           head: "模型边界：",
-          text: "解析评估是稳态均值；窗口波动、参数不确定性和共因失效需结合仿真与工程数据判断。",
+          text: "解析评估是稳态均值；窗口波动、参数不确定性和共因失效需结合仿真与工程数据判断。各项输入的出处、哪些是反推和假设，见附录“数据来源与假设”。",
         },
       ],
       next = [
@@ -2727,7 +3251,28 @@ export function buildBrief(
         },
         {
           head: "先验证关键参数：",
-          text: `优先对${(tight.length ? tight : byShare.slice(0, 3)).map((m) => `“${m.name}”`).join("、")}做原型或现网实测，把“设计假设”变成“已有实测证据”。`,
+          // 每一项按它现在的证据状态写，不把“已立项待验证”的说成“设计假设”
+          text: (() => {
+            const quoted = (list: Measure[]) =>
+                list.map((m) => `“${m.name}”`).join("、"),
+              action = {
+                assumed: `是“${evidenceStateNames.assumed}”，先做原型或现网实测拿到数据`,
+                planned: `是“${evidenceStateNames.planned}”，按立项计划完成验证后才算“${evidenceStateNames.verified}”`,
+                verified: `是“${evidenceStateNames.verified}”，继续用现网数据跟踪`,
+              },
+              states = (["assumed", "planned", "verified"] as const).filter(
+                (state) => keyChecks.some((m) => m.evidence === state),
+              );
+            return states.length === 1
+              ? `优先坐实${quoted(keyChecks)}的参数：${keyChecks.length > 1 ? "它们都" : "它"}${action[states[0]]}。`
+              : `优先坐实${quoted(keyChecks)}的参数：${states
+                  .map(
+                    (state) =>
+                      quoted(keyChecks.filter((m) => m.evidence === state)) +
+                      action[state],
+                  )
+                  .join("；")}。`;
+          })(),
         },
         {
           head: "跟踪口径：",
@@ -2759,9 +3304,159 @@ export function buildBrief(
     );
   }
 
+  // ---------- 附录：数据来源与假设 ----------
+  const sourceRows = provenance(model);
+  {
+    const groups = sourceGroups(model, sourceRows),
+      weakInputs = groups.reduce((sum, g) => sum + g.inputs, 0),
+      colW = [2.5, 1.9, 1.9, 0.85, 4.98],
+      size = 10,
+      // 先列一行顶多项输入的（如“中断类故障共 9 项”），同样多时按场景、故障、措施的顺序
+      ordered = [...groups].sort((a, b) => b.inputs - a.inputs),
+      cells = (g: SourceGroup): Cell[] => [
+        { text: g.subject, bold: true },
+        g.field,
+        g.value,
+        g.kindName,
+        // 说明压到两行以内的完整句子；全文在网页报告附录和工具里
+        fitText(
+          (g.changed ? g.changed + "；" : "") + g.note,
+          size,
+          colW[4] - 0.17,
+          2,
+        ),
+      ],
+      rows: Cell[][] = [];
+    for (const group of ordered) {
+      const next = [...rows, cells(group)];
+      if (TOP + tableHeight(colW, next, size) > BOTTOM - 0.4) break;
+      rows.push(next[next.length - 1]);
+    }
+    add(
+      "附录：数据来源与假设",
+      `${sourceCountsText(sourceRows)}。` +
+        (groups.length
+          ? "下表是出处为反推、假设或没有登记的输入，以及登记后改过取值的；参数、取值和出处都相同的并成一行。"
+          : "没有出处为反推、假设或未登记的输入。"),
+      groups.length
+        ? [
+            {
+              t: "table",
+              x: LEFT,
+              y: TOP,
+              w: WIDTH,
+              colW,
+              head: ["属于谁", "参数", "取值", "来源类型", "说明"],
+              rows,
+              size,
+            },
+            text(
+              LEFT,
+              BOTTOM - 0.3,
+              WIDTH,
+              0.3,
+              (rows.length < groups.length
+                ? `以上是前 ${rows.length} 行；`
+                : "") +
+                `待核实的输入共 ${count(weakInputs)} 项（合并为 ${groups.length} 行），完整清单见工具内“基础库配置 → 数据来源”和网页报告附录。`,
+              10.5,
+              { color: C.muted, valign: "bottom" },
+            ),
+          ]
+        : [
+            text(
+              LEFT,
+              TOP,
+              WIDTH,
+              0.4,
+              "逐项输入的出处见工具内“基础库配置 → 数据来源”。",
+              12,
+              { color: C.ink2 },
+            ),
+          ],
+    );
+  }
+
+  // ---------- 附录：口径与参考资料 ----------
+  {
+    const definition = methodNotes.find((note) => note.id === "availability"),
+      cited = citedReferences(model, sourceRows),
+      // 先列模型输入和组网直接引用的，再列“可用度”定义引用的
+      direct = citedReferences(model, sourceRows, []).list,
+      listed = [
+        ...direct,
+        ...(definition?.refs ?? [])
+          .map(referenceOf)
+          .filter((ref): ref is Reference => !!ref && !direct.includes(ref)),
+      ],
+      leftW = 4.7,
+      rightX = LEFT + leftW + 0.4,
+      rightW = WIDTH - leftW - 0.4,
+      colW = [rightW - 2.6, 2.6],
+      size = 10,
+      cells = (ref: Reference): Cell[] => [
+        `${ref.title}（${ref.by}${ref.year ? "，" + ref.year : ""}）`,
+        referenceStatus(ref) + (ref.path ? `：${ref.path}` : ""),
+      ],
+      rows: Cell[][] = [];
+    for (const ref of listed) {
+      const next = [...rows, cells(ref)];
+      if (TOP + 0.4 + tableHeight(colW, next, size) > BOTTOM - 0.4) break;
+      rows.push(next[next.length - 1]);
+    }
+    add(
+      "附录：口径与参考资料",
+      `指标怎么定义、算法出自哪里。全部 ${methodNotes.length} 条口径说明和 ${cited.list.length} 条参考资料（含链接和用途）见网页报告附录。`,
+      [
+        ...(definition
+          ? [
+              text(LEFT, TOP - 0.02, leftW, 0.3, definition.title, 12.5, {
+                bold: true,
+                color: C.ink,
+              }),
+              text(
+                LEFT,
+                TOP + 0.4,
+                leftW,
+                BOTTOM - TOP - 0.4,
+                definition.text,
+                11,
+                { color: C.ink2 },
+              ),
+            ]
+          : []),
+        text(rightX, TOP - 0.02, rightW, 0.3, "参考资料", 12.5, {
+          bold: true,
+          color: C.ink,
+        }),
+        {
+          t: "table",
+          x: rightX,
+          y: TOP + 0.4,
+          w: rightW,
+          colW,
+          head: ["资料", "出处与核对"],
+          rows,
+          size,
+        },
+        text(
+          rightX,
+          BOTTOM - 0.3,
+          rightW,
+          0.3,
+          rows.length < cited.list.length
+            ? `以上 ${rows.length} 条；本报告引用的参考资料共 ${cited.list.length} 条，完整清单见网页报告“参考资料”。`
+            : `本报告引用的参考资料共 ${cited.list.length} 条。`,
+          10.5,
+          { color: C.muted, valign: "bottom" },
+        ),
+      ],
+    );
+  }
+
   return {
     title,
-    subtitle: `${scale(scenario.cards)} · 目标 ${percent(target)}`,
+    subtitle: `${scaleText(scenario.cards)} · 目标 ${percent(target)}`,
     slides,
   };
 }

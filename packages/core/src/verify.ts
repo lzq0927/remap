@@ -1,6 +1,7 @@
 import type { CoreModel } from "./model";
 import {
   applyMeasures,
+  chainIssues,
   assess,
   unitCount,
   type Assessment,
@@ -10,6 +11,8 @@ import {
 } from "./assess";
 import { allocate, type AllocationResult } from "./allocate";
 import { auditLibraryMeasures } from "./measure-audit";
+import { wilson } from "./stats";
+import { propagateUncertainty, type UncertaintyResult } from "./uncertainty";
 import {
   domainModel,
   domainTargetAtScale,
@@ -74,6 +77,8 @@ export interface SimulationSummary {
   max: number;
   /** 达到目标的窗口比例。 */
   passRatio: number;
+  /** 达标比例的 95% 置信区间（Wilson 区间）。更早保存的结果没有这一项。 */
+  passInterval?: [number, number];
   /**
    * 稳健余量：要让规定比例的窗口都达到目标，均值需要高出目标多少（均值 − 相应分位数）。
    * 早期保存的验证结果没有这一项。
@@ -100,12 +105,17 @@ export interface SimulationSummary {
   overheadLossHours: number;
 }
 
+/** 正式计数之前先空跑几个窗口，让“窗口开始时可能正在恢复”的状态稳定下来。 */
+const warmupWindows = 2;
+
 /**
- * 离散事件仿真。与解析评估相互独立：
- * 逐个抽取故障到达（指数间隔）、检出与否和自动恢复成败（伯努利）以及各段时长，
- * 并在窗口末尾截断未完成的恢复。检测时间取定值，漏检后的发现时间、自动恢复和人工恢复
- * 取指数分布，回滚重算取均匀分布，因此仿真还给出解析模型没有的窗口间波动。
- * 只有“停机期间不产生新故障”这一条与解析模型相同，它是被建模系统的性质。
+ * 离散事件仿真（蒙特卡洛）。逐个抽取故障到达（指数间隔）、检出与否和自动恢复成败（伯努利）以及各段时长。
+ * 时间连续推进，再按窗口切开：一个窗口末尾没做完的恢复顺延到下一个窗口，
+ * 所以窗口可用度的平均值就是长期可用度，可以直接和解析值比。
+ * 检测时间取定值，漏检后的发现时间、自动恢复和人工恢复取指数分布，回滚重算取均匀分布，
+ * 因此仿真还给出解析模型没有的窗口间波动。
+ * 与解析评估的关系：恢复路径的定义（哪一级失败后去哪）和“停机期间不产生新故障”是共用的，
+ * 独立的是逐次抽样和时间推进——它检验的是公式和统计波动，不检验输入数据。
  */
 export function simulate(
   model: CoreModel,
@@ -140,26 +150,44 @@ export function simulate(
     moduleSquares = new Float64Array(model.modules.length);
   let events = 0,
     uptimeTotal = 0,
-    lossTotal = 0;
-  for (let trial = 0; trial < trials; trial++) {
+    lossTotal = 0,
+    // 上一个窗口末尾没做完的恢复：还剩多少小时，算在哪个模块上
+    carry = 0,
+    carryModule = 0,
+    carryQuiet = false,
+    // 组网口径：不打断任务的那部分损失（无感恢复、亚健康的性能损失）单独记，不摊到中断上
+    quietTotal = 0;
+  for (let trial = -warmupWindows; trial < trials; trial++) {
+    const counting = trial >= 0;
     let clock = 0,
       loss = 0;
     windowLoss.fill(0);
-    while (totalRate > 0) {
+    if (carry > 0) {
+      const counted = Math.min(carry, hours);
+      carry -= counted;
+      clock = counted;
+      loss = counted;
+      windowLoss[carryModule] += counted;
+      if (counting) {
+        moduleLoss[carryModule] += counted;
+        if (carryQuiet) quietTotal += counted;
+      }
+    }
+    while (totalRate > 0 && clock < hours) {
       const gap = exponential(1 / totalRate);
       if (clock + gap >= hours) {
-        uptimeTotal += hours - clock;
+        if (counting) uptimeTotal += hours - clock;
         break;
       }
       clock += gap;
-      uptimeTotal += gap;
+      if (counting) uptimeTotal += gap;
       const pick = random() * totalRate;
       let index = 0;
       while (index < cumulative.length - 1 && cumulative[index] < pick) index++;
       const { mode, module } = modes[index];
       // 故障次数和 MTBF 只数打断任务的故障，与解析评估的口径一致；亚健康的损失照常计入。
       // 组网口径看恢复链：在“无感恢复”这一级恢复的不算中断，走完恢复链再计数。
-      if (!graded && mode.kind !== "slow") events++;
+      if (counting && !graded && mode.kind !== "slow") events++;
       // 亚健康不打断任务；无感恢复能接住的那部分也不打断，只有性能损失
       let transparent = graded && mode.kind === "slow";
       const quiet = mode.quiet,
@@ -200,14 +228,23 @@ export function simulate(
         transparent = true;
         stopped = exponential(quiet!.hours) * quiet!.impact;
       }
-      if (graded && !transparent) events++;
+      if (counting && graded && !transparent) events++;
       const counted = Math.min(stopped, hours - clock);
       loss += counted;
-      moduleLoss[module] += counted;
+      if (counting) {
+        moduleLoss[module] += counted;
+        if (graded && transparent) quietTotal += counted;
+      }
       windowLoss[module] += counted;
+      // 窗口末尾没做完的部分顺延到下一个窗口
+      if (stopped > counted) {
+        carry = stopped - counted;
+        carryModule = module;
+        carryQuiet = graded && transparent;
+      }
       clock += stopped;
-      if (clock >= hours) break;
     }
+    if (!counting) continue;
     if (totalRate === 0) uptimeTotal += hours;
     for (let i = 0; i < windowLoss.length; i++)
       moduleSquares[i] += windowLoss[i] ** 2;
@@ -236,7 +273,9 @@ export function simulate(
     // 不受长尾影响；更低的窗口单独计数，不并进任何一箱。
     median = quantile(0.5),
     spread = quantile(0.8413) - median,
-    floor = spread > 0 ? Math.max(min, median - 4 * spread) : min,
+    bodyFloor = spread > 0 ? Math.max(min, median - 4 * spread) : min,
+    // 有窗口不达标时，左边界不高于目标：界外那根柱子里就全是没达标的窗口，不会把达标的也画进去
+    floor = min < target ? Math.min(bodyFloor, target) : bodyFloor,
     width = (max - floor) / bins || 1e-6;
   const histogram = Array.from({ length: bins }, (_, i) => ({
     from: floor + i * width,
@@ -250,6 +289,8 @@ export function simulate(
       histogram[Math.min(bins - 1, Math.floor((value - floor) / width))]
         .count++;
   }
+  const passRatio =
+    samples.reduce((n, v) => n + (v >= target ? 1 : 0), 0) / trials;
   // 主体的中心和标准差：去掉长尾之后的中位数，以及它到主体第 84 百分位的距离
   const tailShare = histogramTail / trials,
     bodyCenter = quantile(tailShare + 0.5 * (1 - tailShare)),
@@ -266,11 +307,13 @@ export function simulate(
     p95: quantile(0.95),
     min,
     max,
-    passRatio: samples.reduce((n, v) => n + (v >= target ? 1 : 0), 0) / trials,
+    passRatio,
+    passInterval: wilson(passRatio, trials),
     robustMargin: Math.max(0, mean - quantile(1 - model.scenario.passRatio)),
     events: events / trials,
     mtbfHours: events > 0 ? uptimeTotal / events : Infinity,
-    mttrHours: events > 0 ? lossTotal / events : 0,
+    // 与解析评估同一口径：组网口径下只把打断任务的损失摊到中断上
+    mttrHours: events > 0 ? (lossTotal - quietTotal) / events : 0,
     histogram,
     histogramTail,
     bodyCenter,
@@ -298,6 +341,7 @@ export type CheckState = "pass" | "warn" | "fail";
 export interface VerificationCheck {
   id:
     | "recovery-semantics"
+    | "recovery-chain"
     | "mean"
     | "windows"
     | "consistency"
@@ -337,6 +381,8 @@ export interface VerificationResult {
   }>;
   checks: VerificationCheck[];
   verdict: CheckState;
+  /** 输入不确定性：输入按来源类型浮动时，可用度的区间和达标概率。更早保存的结果没有这一项。 */
+  uncertainty?: UncertaintyResult;
   scales?: Array<{
     cards: number;
     target: number;
@@ -540,6 +586,22 @@ export function verify(
       state: "fail",
       detail: `${legacy.map((i) => i.name).join("、")}仍使用旧版恢复总时长。阶段节省不能替换校准后的全部恢复链，请在机制设计页显式修正并重新验证。`,
     });
+  const loose = chainIssues(designParameters.modes);
+  if (loose.length)
+    checks.push({
+      id: "recovery-chain",
+      title: "恢复链有兜底",
+      state: "warn",
+      detail:
+        `${loose
+          .map((i) =>
+            i.kind === "open"
+              ? `${i.name}没有任何恢复方式（恢复损失按 0 计）`
+              : `${i.name}的最后一级成功率只有 ${percent(i.success ?? 0, 0)}（计算时按必定成功处理）`,
+          )
+          .join("；")}。` +
+        "每种故障最后都应当有一级必定能恢复（通常是人工恢复），否则结果偏乐观。",
+    });
   checks.push({
     id: "mean",
     title: "平均可用度达到目标",
@@ -557,24 +619,62 @@ export function verify(
           ? "均值达标但区间下限低于目标，建议增加仿真次数或留出余量。"
           : "均值低于目标。"),
   });
-  const required = model.scenario.passRatio;
+  const required = model.scenario.passRatio,
+    passInterval = design.passInterval ?? wilson(design.passRatio, trials);
   checks.push({
     id: "windows",
     title: "单个窗口的达标比例",
-    state: design.passRatio >= required ? "pass" : "fail",
-    detail: `${trials} 个仿真窗口中 ${percent(design.passRatio, 1)} 达到目标，要求不低于 ${percent(required, 0)}。第 5 百分位窗口为 ${percent(design.p05)}。`,
+    state:
+      design.passRatio < required
+        ? "fail"
+        : passInterval[0] < required
+          ? "warn"
+          : "pass",
+    detail:
+      `${trials} 个仿真窗口中 ${percent(design.passRatio, 1)} 达到目标（95% 置信区间 ${percent(passInterval[0], 1)}–${percent(passInterval[1], 1)}），要求不低于 ${percent(required, 0)}。第 5 百分位窗口为 ${percent(design.p05)}。` +
+      (design.passRatio >= required && passInterval[0] < required
+        ? "达标比例的区间下限低于要求，建议增加仿真次数或留出余量。"
+        : ""),
   });
-  const deviation = design.mean - analyticDesign.system.availability,
-    tolerance = Math.max(3 * design.standardError, 0.005);
+  // 现状和设计后都比：偏差应当落在抽样误差之内（3 个标准误）。不设固定的容差下限——
+  // 规模小的时候全部故障损失也不到 0.5 个百分点，固定容差等于什么都不查。
+  const compared = [
+      {
+        name: "现状",
+        analytic: analyticBaseline.system.availability,
+        sample: baseline,
+      },
+      {
+        name: "设计后",
+        analytic: analyticDesign.system.availability,
+        sample: design,
+      },
+    ].map((item) => {
+      const deviation = item.sample.mean - item.analytic,
+        tolerance = Math.max(3 * item.sample.standardError, 1e-6);
+      return {
+        ...item,
+        deviation,
+        tolerance,
+        ok: Math.abs(deviation) <= tolerance,
+      };
+    }),
+    consistent = compared.every((c) => c.ok);
   checks.push({
     id: "consistency",
     title: "仿真与解析评估一致",
-    state: Math.abs(deviation) <= tolerance ? "pass" : "warn",
+    state: consistent ? "pass" : "warn",
     detail:
-      `解析值 ${percent(analyticDesign.system.availability)}，仿真均值 ${percent(design.mean)}，偏差 ${(deviation * 100).toFixed(2)} 个百分点（容差 ${(tolerance * 100).toFixed(2)}）。` +
-      (Math.abs(deviation) <= tolerance
-        ? "两种独立方法相互印证。"
-        : "偏差超出容差：单次损失接近窗口长度时，窗口截断会使仿真高于稳态解析值。"),
+      compared
+        .map(
+          (c) =>
+            `${c.name}：解析 ${percent(c.analytic)}，仿真 ${percent(c.sample.mean)}，偏差 ${(c.deviation * 100).toFixed(3)} 个百分点（抽样误差容许 ±${(c.tolerance * 100).toFixed(3)}）`,
+        )
+        .join("；") +
+      "。" +
+      (consistent
+        ? "两种算法的结果在抽样误差之内一致：公式和仿真相互印证。这只说明计算没有算错，不说明输入数据准确。"
+        : "偏差超出抽样误差（3 个标准误）：可能是个别很长的损失使窗口之间不独立，请增加仿真次数后再看；仍然超出则需要检查模型。"),
   });
   const exceeded = modules.filter((m) => !m.withinBudget),
     marginal = modules.filter((m) => m.marginal);
@@ -652,5 +752,6 @@ export function verify(
     ...(model.requirements ? { scales, domains } : {}),
     checks,
     verdict,
+    uncertainty: propagateUncertainty(model, { samples: 1000, seed }),
   };
 }

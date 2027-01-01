@@ -17,11 +17,14 @@ import {
   loadPerTenThousand,
   syncTopology,
   targetAtScale,
+  topologyCounts,
   targetFromCurve,
   type AllocationMethod,
   type CoreModel,
 } from "../../../../packages/core/src/index";
 import { useWorkbench } from "./Workbench";
+import { checkpointNote } from "./helpers";
+import { methodName, methodText } from "./names";
 import ArchitectureDiagram from "./ArchitectureDiagram";
 import TopologyPanel from "./TopologyPanel";
 import ReferenceRequirements from "./ReferenceRequirements";
@@ -31,10 +34,19 @@ import {
   frequency,
   hours,
   percent,
+  perWindow,
+  probability,
   scale,
   windowText,
 } from "./format";
-import { Disclosure, Fold, Formula, NumberField, Status } from "./ui";
+import {
+  Disclosure,
+  Fold,
+  Formula,
+  NumberField,
+  Status,
+  openFold,
+} from "./ui";
 
 /** 修改规模—目标对照后，当前规模的目标跟着曲线走。 */
 function syncTarget(draft: CoreModel) {
@@ -48,11 +60,15 @@ function syncTarget(draft: CoreModel) {
 }
 
 export default function StepAllocate() {
-  const { model, analysis, update } = useWorkbench(),
+  const { model, analysis, update, showSources } = useWorkbench(),
     { allocation, baseline, design, designGaps, consequences } = analysis,
     method = model.allocation.method,
     info = allocationMethodInfo[method],
     { hours: window, target } = model.scenario,
+    // 组网口径按“万卡档”的名义规模查目标
+    tierCards = model.topology
+      ? topologyCounts(model.topology).nominalCards
+      : model.scenario.cards,
     // 可以直接改的是现状的公共开销；有域级要求时取要求里的固定预算
     overheadNow = model.requirements?.overheadBudget ?? model.scenario.overhead,
     // 与故障无关的固定损耗合计：公共开销和备卡冗余，都按第 3 步方案做到的值扣
@@ -63,7 +79,12 @@ export default function StepAllocate() {
       : 1 - (1 - fixed) / (1 - reserve),
     reserveHours =
       fixed > 0 ? (allocation.overheadLossHours * reserve) / fixed : 0,
-    achievable = method === "achievable";
+    achievable = method === "achievable",
+    // 检查点间隔与一阶最优的对照：现状和改进后各一句，相差不到两成就不说
+    checkpointNotes = [
+      { state: "现状", text: checkpointNote(model, "baseline") },
+      { state: "改进后", text: checkpointNote(model, "design") },
+    ].filter((item) => item.text);
   const comparison = useMemo(
     () =>
       (["achievable", "agree", "arinc", "equal", "min-effort"] as const).map(
@@ -78,6 +99,14 @@ export default function StepAllocate() {
     allocation.modules.reduce((sum, m) => sum + m.lossHours, 0) +
     allocation.overheadLossHours +
     allocation.unallocatedLossHours;
+  // 现状所有可分配的模块都高于统一水位时，“最小改进量”把它们压到同一水位，结果与等分配相同
+  const sameAsEqual = (() => {
+    const equal = comparison.find((c) => c.id === "equal")!.result.modules,
+      least = comparison.find((c) => c.id === "min-effort")!.result.modules;
+    return equal.every(
+      (m, i) => Math.abs(m.lossHours - least[i].lossHours) < 1e-9,
+    );
+  })();
   const freeModules = allocation.modules.filter((m) => !m.pinned),
     maxWeight = Math.max(...freeModules.map((m) => m.weight), 1e-9),
     columns = method === "agree" ? 9 : 7;
@@ -96,7 +125,7 @@ export default function StepAllocate() {
       <ArchitectureDiagram
         views={["target"]}
         title="架构上的目标"
-        hint="系统目标分到架构图上的结果：每处硬件旁是对应模块的目标可用度和每周损失预算。预算按什么方法分到各模块见下面几节，目标怎么随规模确定见页面最后；改了规模、目标或分配方法，图上的数字随之更新。"
+        hint="系统目标分到架构图上的结果：每处硬件旁是对应模块的目标可用度和每周损失预算（折算到 168 小时）。预算按什么方法分到各模块见下面几节，目标怎么随规模确定见页面最后；改了规模、目标或分配方法，图上的数字随之更新。"
       />
       {/* 有域级要求时，目标由参考规模折算，固定域先冻结 */}
       {model.requirements && <ReferenceRequirements />}
@@ -112,60 +141,108 @@ export default function StepAllocate() {
                 − {percent(target)})
               </span>
             </div>
+            <p className="rw-budget-note">
+              {percent(target)} 是{" "}
+              {model.topology
+                ? scale(tierCards) + "档"
+                : scale(model.scenario.cards)}
+              的目标：目标按规模档给定
+              {model.requirements ? (
+                "，由参考规模折算。"
+              ) : (
+                <>
+                  ，换一档规模，目标跟着换。
+                  <button
+                    className="rw-link"
+                    onClick={() => openFold("rw-scale-target")}
+                  >
+                    查看和修改各档的目标
+                  </button>
+                </>
+              )}
+            </p>
+            <p className="rw-budget-note">
+              这里的可用度指有效算力产出占比：集群按额定规模满速运行的时间 ÷
+              总时间，备卡、检查点开销和故障恢复的损失都算在内；它比通常的“在线率”严格。
+              <button className="rw-link" onClick={() => showSources()}>
+                口径与方法
+              </button>
+            </p>
             <dl>
               <div>
                 <dt>可分给各模块的故障损失</dt>
                 <dd>{hours(allocation.failureLossHours)}</dd>
               </div>
               <div>
-                <dt>
-                  公共开销{!model.requirements && "，现状"}
-                  <NumberField
-                    label="公共开销占比（%）"
-                    value={overheadNow}
-                    factor={100}
-                    min={0}
-                    max={0.5}
-                    digits={3}
-                    suffix="%"
-                    width={92}
-                    onCommit={(v) =>
-                      update((d) => {
-                        if (d.requirements) {
-                          d.requirements.overheadBudget = v;
-                          d.scenario.target = targetAtScale(
-                            d,
-                            d.scenario.cards,
-                          );
-                        } else d.scenario.overhead = v;
-                      })
-                    }
-                  />
+                <dt className="is-stack">
+                  <span>
+                    公共开销
+                    {model.requirements
+                      ? "预算"
+                      : `，按改进后 ${percent(overhead)} 扣`}
+                  </span>
+                  <span className="rw-budget-now">
+                    {model.requirements ? "占运行时间" : "现状"}
+                    <NumberField
+                      label="公共开销占比（%）"
+                      value={overheadNow}
+                      factor={100}
+                      min={0}
+                      max={0.5}
+                      digits={3}
+                      suffix="%"
+                      width={92}
+                      onCommit={(v) =>
+                        update((d) => {
+                          if (d.requirements) {
+                            d.requirements.overheadBudget = v;
+                            d.scenario.target = targetAtScale(
+                              d,
+                              d.scenario.cards,
+                            );
+                          } else d.scenario.overhead = v;
+                        })
+                      }
+                    />
+                  </span>
                 </dt>
                 <dd>{hours(allocation.overheadLossHours - reserveHours)}</dd>
               </div>
               {reserve > 0 && (
                 <div>
-                  <dt>备卡冗余（按方案 {percent(reserve, 1)}）</dt>
+                  <dt className="is-stack">
+                    <span>备卡冗余，按改进后 {percent(reserve, 1)} 扣</span>
+                    {model.scenario.reserve > reserve && (
+                      <span className="rw-budget-now">
+                        现状 {percent(model.scenario.reserve, 1)}
+                      </span>
+                    )}
+                  </dt>
                   <dd>{hours(reserveHours)}</dd>
                 </div>
               )}
             </dl>
             <p className="rw-hint">
-              公共开销是与故障无关的固定损耗，例如保存检查点占用的时间。它先从预算中扣除，不参与分配
+              右边的小时数都是整个集群{perWindow(window)}
+              的等效满速小时，几项相加等于上面的总损失。公共开销是与故障无关的固定损耗，例如保存检查点占用的时间，先从预算里扣除，不参与分配
               {!model.requirements &&
                 Math.abs(overhead - overheadNow) > 1e-6 &&
-                `；这里按第 3 步方案做到的 ${percent(overhead)} 扣（现状 ${percent(overheadNow)}）`}
+                `；扣多少按改进后（第 3 步方案生效后）的 ${percent(overhead)} 算，不按现状的 ${percent(overheadNow)}`}
               。
               {reserve > 0 &&
-                ` 备卡冗余是为容错留出的备卡，同样先扣除；按第 3 步方案做到的 ${percent(reserve, 1)} 扣` +
+                ` 备卡冗余是为容错留出的备卡，同样先扣除，也按改进后的 ${percent(reserve, 1)} 算` +
                   (model.scenario.reserve > reserve
-                    ? `，现状是 ${percent(model.scenario.reserve, 1)}` +
+                    ? `；现状是 ${percent(model.scenario.reserve, 1)}` +
                       (model.scenario.reserve > 1 - target
                         ? `，已经超过目标允许的总损失 ${percent(1 - target, 0)}，不减少备卡这个目标无法分配。`
                         : "。")
                     : "。")}
             </p>
+            {checkpointNotes.map(({ state, text }) => (
+              <p key={state} className="rw-hint rw-budget-checkpoint">
+                检查点间隔（{state}）：{text}
+              </p>
+            ))}
             {!allocation.feasible && (
               <p className="rw-alert is-bad" role="alert">
                 {allocation.constraints.length > 0
@@ -197,7 +274,7 @@ export default function StepAllocate() {
                     }
                   />
                   <span>
-                    <strong>{item.name}</strong>
+                    <strong>{methodName(id)}</strong>
                     <small>{item.summary}</small>
                   </span>
                 </label>
@@ -241,6 +318,7 @@ export default function StepAllocate() {
                 <CheckCircle2 size={15} aria-hidden />
                 各模块预算 + 公共开销
                 {allocation.unallocatedLossHours > 0 && " + 未分配余量"} ={" "}
+                {window === 168 ? "" : perWindow(window) + " "}
                 {hours(closure)}，
                 {Math.abs(closure - allocation.lossHours) < 1e-7
                   ? "与总预算一致"
@@ -249,6 +327,9 @@ export default function StepAllocate() {
             </div>
             <div className="rw-table-wrap">
               <table className="rw-table">
+                <caption className="rw-visually-hidden">
+                  各模块的目标可用度、每周损失预算、改进后做到的水平，以及允许的故障频次或单次损失
+                </caption>
                 <thead>
                   <tr>
                     <th>模块</th>
@@ -523,11 +604,17 @@ export default function StepAllocate() {
                 </tfoot>
               </table>
             </div>
+            {achievable && (
+              <p className="rw-hint">
+                这套预算由所选方案反推，各模块‘在预算内’是必然的；它用来固化分工，不构成对方案的独立检验。
+              </p>
+            )}
             <p className="rw-hint">
-              “方案做到”是第 3
-              步已启用的措施全部按计划兑现后，这个模块每周还损失多少、占预算的几成。
+              “每周预算”和“方案做到”都折算到每周（168
+              小时）。“方案做到”是改进后（第 3
+              步已启用的措施全部按计划兑现后）这个模块每周还损失多少、占预算的几成。
               {achievable &&
-                "按可达水平分配时，各模块占预算的比例相同：方案整体达标，各模块就都在预算之内。"}
+                "按方案可达水平反推时，各模块占预算的比例相同。"}
               后两列是兑现预算的两条路，任选其一或组合：保持现状的单次损失不变，把故障频次（每连续运行一周的次数）降到左边的值（提升
               MTBF）；或保持现状的故障频次不变，把单次损失缩短到右边的值（降低
               MTTR）。点模块目标旁的图钉可以改为单独指定。
@@ -572,14 +659,14 @@ export default function StepAllocate() {
                 </li>
                 <li>
                   <p>
-                    按 <strong>{info.name}</strong>{" "}
+                    用 <strong>“{methodName(method)}”</strong>{" "}
                     的权重把余下的预算分给各模块。权重合计为
                     1，所以各模块目标合成后恰好回到系统目标。
                   </p>
                   <Formula>{info.formula}</Formula>
                   <ul>
                     {info.reasoning.map((line) => (
-                      <li key={line}>{line}</li>
+                      <li key={line}>{methodText(line)}</li>
                     ))}
                   </ul>
                   {allocation.waterline !== null && (
@@ -625,6 +712,9 @@ export default function StepAllocate() {
               ) : (
                 <div className="rw-table-wrap">
                   <table className="rw-table">
+                    <caption className="rw-visually-hidden">
+                      少见但一次损失很大的模块：最重的一次损失、发生频次、一个窗口内发生的概率和建议目标
+                    </caption>
                     <thead>
                       <tr>
                         <th>模块</th>
@@ -654,7 +744,7 @@ export default function StepAllocate() {
                               {frequency(row.eventsPerWindow * (168 / window))}
                             </td>
                             <td className="is-num">
-                              {percent(
+                              {probability(
                                 row.windowRisk,
                                 row.windowRisk < 0.01 ? 2 : 1,
                               )}
@@ -689,7 +779,7 @@ export default function StepAllocate() {
               <p className="rw-hint">
                 建议值的来历：允许不达标的窗口比例（1 −{" "}
                 {percent(model.scenario.passRatio, 0)}
-                ）拿出一半，平均分给上面这些模块，换算成各自允许的发生频次，再乘单次损失得到目标。也可以在下表里直接填写，例如供电填
+                ）拿出一半，平均分给上面这些模块，换算成各自允许的发生频次，再乘单次损失得到目标。也可以在“各模块的目标”表里点模块旁的图钉直接填写，例如供电填
                 99.999%。
               </p>
             </section>
@@ -698,12 +788,16 @@ export default function StepAllocate() {
           <Disclosure title="对比几种方法的分配结果">
             <div className="rw-table-wrap">
               <table className="rw-table is-compact">
+                <caption className="rw-visually-hidden">
+                  几种分配方法分给每个模块的损失预算，单位是小时，
+                  {perWindow(window)}
+                </caption>
                 <thead>
                   <tr>
                     <th>模块</th>
                     {comparison.map((c) => (
                       <th key={c.id} className="is-num">
-                        {allocationMethodInfo[c.id as AllocationMethod].name}
+                        {methodName(c.id as AllocationMethod)}
                       </th>
                     ))}
                   </tr>
@@ -728,9 +822,14 @@ export default function StepAllocate() {
               </table>
             </div>
             <p className="rw-hint">
-              表中为各方法分给每个模块的损失预算（小时 /
-              窗口）。各方法的合计相同，差别只在模块之间怎么分；单独指定目标的模块在各方法下相同。按可达水平分配依据第
-              3 步方案生效后的损失占比，其余方法只看现状。
+              表中每个数都是这种方法分给该模块的损失预算：整个集群
+              {perWindow(window)}
+              的等效满速小时。各方法的合计相同，差别只在模块之间怎么分；单独指定目标的模块在各方法下相同。各列依据不同：“按方案可达水平反推”看改进后（第
+              3 步方案生效后）的损失占比；“ARINC
+              式”和“最小改进量”看现状的损失；“AGREE
+              式”看复杂度和重要度；“等分配”不看任何模块差异。
+              {sameAsEqual &&
+                "这个场景里“最小改进量”与“等分配”数字相同：现状所有模块的损失都高于统一水位，都被压到同一水位，等于平分。"}
             </p>
           </Disclosure>
         </div>
@@ -738,6 +837,7 @@ export default function StepAllocate() {
       {/* “规模—目标”对照放在最后，默认折叠 */}
       {!model.requirements && (
         <Fold
+          id="rw-scale-target"
           title={`规模与目标：当前 ${scale(model.scenario.cards)}，目标 ${percent(target)}（点开查看和修改各规模的目标）`}
         >
           <ScaleTarget />
@@ -778,12 +878,17 @@ function ScaleTarget() {
         <div>
           <div className="rw-table-wrap">
             <table className="rw-table is-edit">
+              <caption className="rw-visually-hidden">
+                各规模档的可用度目标
+              </caption>
               <thead>
                 <tr>
                   <th>规模</th>
                   <th>可用度目标</th>
                   <th className="is-num">每万卡损失负荷</th>
-                  <th />
+                  <th>
+                    <span className="rw-visually-hidden">操作</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -799,6 +904,7 @@ function ScaleTarget() {
                           max={10000000}
                           digits={0}
                           suffix="卡"
+                          grouped
                           width={128}
                           onCommit={(v) =>
                             update((d) => {
@@ -874,7 +980,7 @@ function ScaleTarget() {
           </button>
           {fromCurve !== null && Math.abs(fromCurve - target) > 1e-9 && (
             <p className="rw-alert is-warn">
-              按上表换算，{scale(cards)} 的目标是 {percent(fromCurve)}
+              按上表换算，{scale(cards)}的目标是 {percent(fromCurve)}
               ，与当前目标 {percent(target)} 不同。
               <button
                 className="rw-link"
@@ -895,7 +1001,7 @@ function ScaleTarget() {
               k
               是每张卡带来的损失负荷，代表一个可靠性水平。把上表各行换算成“每万卡损失负荷”就能直接比较：
               {curve.length >= 2 &&
-                `${scale(curve[0].cards)} 的 ${percent(curve[0].target)} 与 ${scale(curve[curve.length - 1].cards)} 的 ${percent(curve[curve.length - 1].target)}，对应 ${(loadPerTenThousand(curve[0]) * 1000).toFixed(2)}‰ 与 ${(loadPerTenThousand(curve[curve.length - 1]) * 1000).toFixed(2)}‰，${
+                `${scale(curve[0].cards)}的 ${percent(curve[0].target)} 与 ${scale(curve[curve.length - 1].cards)}的 ${percent(curve[curve.length - 1].target)}，对应 ${(loadPerTenThousand(curve[0]) * 1000).toFixed(2)}‰ 与 ${(loadPerTenThousand(curve[curve.length - 1]) * 1000).toFixed(2)}‰，${
                   Math.abs(
                     loadPerTenThousand(curve[0]) /
                       loadPerTenThousand(curve[curve.length - 1]) -
@@ -932,7 +1038,7 @@ function ScaleTarget() {
             ]}
           />
           <p className="rw-hint">
-            目标随规模的变化：圆点是上表给定的目标，其余规模按对数插值。规模越大故障次数越多，同一个单卡可靠性水平对应的可用度越低。现状和设计后在各规模下的曲线到第
+            目标随规模的变化：圆点是上表给定的目标，其余规模按对数插值。规模越大故障次数越多，同一个单卡可靠性水平对应的可用度越低。现状和改进后在各规模下的曲线到第
             3 步“机制设计”里看。
           </p>
         </div>
